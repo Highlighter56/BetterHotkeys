@@ -1,23 +1,39 @@
 # Better Hotkeys
 
-A dependency-free Chrome Manifest V3 extension that adds keyboard shortcuts for
-common tab operations.
+A free Chrome Manifest V3 extension that adds keyboard shortcuts for common tab operations.
 
 ## Install locally or download the code
 
-Download the [repository from GitHub](https://github.com/Highlighter56/BetterHotkeys)
-using **Code → Download ZIP**, (make sure to unzip once downloaded) or clone it:
+Becuase this is still in development, you cannot download from the Chrome Extention Store yet. For now, either go to the [Better Hotkeys Repository](https://github.com/Highlighter56/BetterHotkeys), then **Code → Download ZIP** (make sure to unzip once downloaded), or you can clone it:
 
 ```sh
 git clone https://github.com/Highlighter56/BetterHotkeys.git
 ```
+Next:
 
 1. Open `chrome://extensions`.
-2. Enable **Developer mode**.
-3. Select **Load unpacked**.
+2. Enable **Developer mode** (Top Right).
+3. Select **Load unpacked** (Top Left).
 4. Choose this repository folder.
 
+Now you have successfully installed Better Hotkeys!
+
+---
+
+Chrome allows each extention to set a max of 4 keybinds by default. Upon instalation, these commands will already be set:
+* Display Popup - - - - - - - - - - - Alt+Shift+M
+* Duplicate - - - - - - - - - - - - - - Alt+Shift+D
+* Group/Ungroup - - - - - - - - - - Alt+Shift+G
+* Open tab(s) in New Window - - Alt+N
+
+
+To set the rest of the commands, either run **Display Popup** (press Alt+Shift+M) and then hit **Configure in Chrome**, or go to `chrome://extensions/shortcuts`. 
+
+Then find the section titled Better Hotkeys, and customize as you wish.
+
 ## Commands
+
+To see my recommended keybinds, run **Display Popup** (Alt+Shift+M), then enable **Display Recommended Commands**. My suggestions for each command will now appear in gray text on the bottom right of each commands bubble.
 
 | Command | Description |
 | --- | --- |
@@ -38,20 +54,12 @@ git clone https://github.com/Highlighter56/BetterHotkeys.git
 
 | Setting | Description |
 | --- | --- |
+| Configure in Chrome | When clicked, will open the web page Chrome Extention Shortcuts (where you set keybinds for the extention) |
 | Show Menu on Group | When Enabled, displays a menu allowing you to set the name and color of the newly created Groups |
 | Confirm Before Ungroup | When Enabled, asks the user to confirm before Ungrouping a set of tabs |
 | Display Recommended Commands | When Enabled, will display my recomended keybinds for each command in the pop up menu |
 
 
-## Shortcut Limitations
-
-Chrome allows each extention to set a max of 4 keybinds by default. Upon instalation, these commands will already be set:
-* Display Popup
-* Duplicate
-* Group/Ungroup
-* Open tab(s) in New Window
-
-The rest of the commands can be set at `chrome://extensions/shortcuts`. 
 
 ## Modifying the extension
 
