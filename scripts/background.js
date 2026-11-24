@@ -220,6 +220,143 @@ function sortTabs(tabs) {
   return [...tabs].sort((left, right) => left.index - right.index);
 }
 
+function isSplitViewTab(tab) {
+  return Number.isInteger(tab.splitViewId) &&
+    tab.splitViewId !== chrome.tabs.SPLIT_VIEW_ID_NONE;
+}
+
+function getSplitViewPairs(tabs) {
+  const tabsBySplitViewId = new Map();
+  for (const tab of tabs) {
+    if (!isSplitViewTab(tab)) {
+      continue;
+    }
+
+    const pair = tabsBySplitViewId.get(tab.splitViewId) || [];
+    pair.push(tab);
+    tabsBySplitViewId.set(tab.splitViewId, pair);
+  }
+
+  return [...tabsBySplitViewId.values()]
+    .filter((pair) => pair.length === 2)
+    .map(sortTabs);
+}
+
+function getSplitViewPair(tab, tabs) {
+  if (!isSplitViewTab(tab)) {
+    return null;
+  }
+
+  const pair = sortTabs(
+    tabs.filter((candidate) => candidate.splitViewId === tab.splitViewId)
+  );
+  return pair.length === 2 ? pair : null;
+}
+
+function expandSelectedTabsToSplitViews(selectedTabs, windowTabs) {
+  const expandedTabs = new Map(selectedTabs.map((tab) => [tab.id, tab]));
+  for (const selectedTab of selectedTabs) {
+    const pair = getSplitViewPair(selectedTab, windowTabs);
+    for (const tab of pair || []) {
+      expandedTabs.set(tab.id, tab);
+    }
+  }
+
+  return sortTabs([...expandedTabs.values()]);
+}
+
+async function expandTabsToWholeSplitViews(tabs) {
+  const expandedTabs = new Map(tabs.map((tab) => [tab.id, tab]));
+  const windowIds = new Set(tabs.map((tab) => tab.windowId));
+  for (const windowId of windowIds) {
+    const windowTabs = await chrome.tabs.query({ windowId });
+    const selectedIds = new Set(
+      [...expandedTabs.values()]
+        .filter((tab) => tab.windowId === windowId)
+        .map((tab) => tab.id)
+    );
+    for (const pair of getSplitViewPairs(windowTabs)) {
+      if (pair.some((tab) => selectedIds.has(tab.id))) {
+        for (const tab of pair) {
+          expandedTabs.set(tab.id, tab);
+        }
+      }
+    }
+  }
+
+  return sortTabs([...expandedTabs.values()]);
+}
+
+async function restoreSplitView(tabIds) {
+  if (typeof chrome.tabs.createSplit !== "function") {
+    throw new Error("Unable to restore Split View: Chrome does not support Split View.");
+  }
+
+  const pair = sortTabs(await Promise.all(
+    tabIds.map((tabId) => chrome.tabs.get(tabId))
+  ));
+  if (
+    pair.length !== 2 ||
+    pair[0].windowId !== pair[1].windowId ||
+    pair[0].pinned !== pair[1].pinned ||
+    pair[0].groupId !== pair[1].groupId ||
+    pair[1].index !== pair[0].index + 1
+  ) {
+    throw new Error("Unable to restore Split View: its tabs are no longer compatible.");
+  }
+
+  await chrome.tabs.createSplit(pair.map((tab) => tab.id));
+}
+
+async function moveTabIdsAsBlock(tabIds, targetIndex) {
+  const tabs = sortTabs(await Promise.all(
+    tabIds.map((tabId) => chrome.tabs.get(tabId))
+  ));
+  if (tabs.length === 0 || targetIndex === tabs[0].index) {
+    return;
+  }
+
+  if (targetIndex < tabs[0].index) {
+    for (let index = 0; index < tabs.length; index += 1) {
+      await chrome.tabs.move(tabs[index].id, { index: targetIndex + index });
+    }
+    return;
+  }
+
+  for (let index = tabs.length - 1; index >= 0; index -= 1) {
+    await chrome.tabs.move(tabs[index].id, { index: targetIndex + index });
+  }
+}
+
+async function moveSplitViewsTogether(tabIds, targetIndex, splitPairs) {
+  const pairsBySplitViewId = new Map(
+    splitPairs.map((pair) => [pair.splitViewId, pair])
+  );
+  const pairs = [...pairsBySplitViewId.values()];
+  const unsplitPairs = [];
+
+  try {
+    for (const pair of pairs) {
+      await chrome.tabs.unsplit(pair.splitViewId);
+      unsplitPairs.push(pair);
+    }
+    await moveTabIdsAsBlock(tabIds, targetIndex);
+  } finally {
+    for (const pair of unsplitPairs) {
+      await restoreSplitView(pair.tabIds);
+    }
+  }
+}
+
+async function ungroupSplitViewPair(pair) {
+  await chrome.tabs.unsplit(pair[0].splitViewId);
+  try {
+    await chrome.tabs.ungroup(pair.map((tab) => tab.id));
+  } finally {
+    await restoreSplitView(pair.map((tab) => tab.id));
+  }
+}
+
 
 /* ==========================================================
  * TAB ACTION HANDLERS (Duplicate, Pin, Group, Split View)
@@ -565,11 +702,168 @@ function getGroupEdgeTabIds(selectedTabs, windowTabs, direction) {
   return edgeTabIds;
 }
 
+function getTabMoveUnits(selectedTabs, windowTabs) {
+  const units = [];
+  const seenSplitViewIds = new Set();
+  for (const tab of sortTabs(selectedTabs)) {
+    const pair = getSplitViewPair(tab, windowTabs);
+    if (!pair) {
+      units.push({ tabIds: [tab.id], index: tab.index });
+      continue;
+    }
+
+    if (seenSplitViewIds.has(pair[0].splitViewId)) {
+      continue;
+    }
+    seenSplitViewIds.add(pair[0].splitViewId);
+    units.push({
+      tabIds: pair.map((pairTab) => pairTab.id),
+      index: pair[0].index
+    });
+  }
+
+  return units.sort((left, right) => left.index - right.index);
+}
+
+async function groupSplitViewPair(pair, groupId) {
+  const tabIds = pair.map((tab) => tab.id);
+  const originalIndex = pair[0].index;
+  const group = await chrome.tabGroups.get(groupId);
+  await chrome.tabs.unsplit(pair[0].splitViewId);
+  try {
+    await chrome.tabs.group({ tabIds, groupId });
+
+    const groupedPair = sortTabs(await Promise.all(
+      tabIds.map((tabId) => chrome.tabs.get(tabId))
+    ));
+    if (groupedPair[0].index !== originalIndex) {
+      await moveTabIdsAsBlock(tabIds, originalIndex);
+    }
+  } finally {
+    await restoreSplitView(tabIds);
+  }
+
+  if (group.collapsed) {
+    const currentGroup = await chrome.tabGroups.get(groupId);
+    if (!currentGroup.collapsed) {
+      await chrome.tabGroups.update(groupId, { collapsed: true });
+    }
+  }
+}
+
+async function moveSplitViewPair(pair, direction, windowTabs) {
+  const [leftTab, rightTab] = sortTabs(pair);
+  const splitPair = {
+    splitViewId: leftTab.splitViewId,
+    tabIds: [leftTab.id, rightTab.id]
+  };
+
+  if (leftTab.groupId !== NO_GROUP_ID) {
+    const groupTabs = windowTabs.filter(
+      (tab) => tab.groupId === leftTab.groupId
+    );
+    const groupEdge = direction < 0
+      ? leftTab.index === groupTabs[0]?.index
+      : rightTab.index === groupTabs[groupTabs.length - 1]?.index;
+    if (groupEdge) {
+      await ungroupSplitViewPair([leftTab, rightTab]);
+      return;
+    }
+  }
+
+  const neighborIndex = direction < 0
+    ? leftTab.index - 1
+    : rightTab.index + 1;
+  const neighbor = windowTabs.find((tab) => tab.index === neighborIndex);
+  if (!neighbor) {
+    if (leftTab.groupId !== NO_GROUP_ID) {
+      return;
+    }
+
+    const samePinState = windowTabs.filter(
+      (tab) => tab.pinned === leftTab.pinned
+    );
+    const firstIndex = samePinState[0]?.index;
+    const lastIndex = samePinState[samePinState.length - 1]?.index;
+    if (direction < 0 && leftTab.index === firstIndex) {
+      await moveSplitViewsTogether(
+        splitPair.tabIds,
+        lastIndex - 1,
+        [splitPair]
+      );
+    } else if (direction > 0 && rightTab.index === lastIndex) {
+      await moveSplitViewsTogether(
+        splitPair.tabIds,
+        firstIndex,
+        [splitPair]
+      );
+    }
+    return;
+  }
+
+  if (neighbor.pinned !== leftTab.pinned) {
+    return;
+  }
+
+  if (
+    leftTab.groupId === NO_GROUP_ID &&
+    neighbor.groupId !== NO_GROUP_ID
+  ) {
+    await groupSplitViewPair([leftTab, rightTab], neighbor.groupId);
+    return;
+  }
+  if (leftTab.groupId !== neighbor.groupId) {
+    return;
+  }
+
+  const neighborPair = getSplitViewPair(neighbor, windowTabs);
+  const neighborSize = neighborPair ? 2 : 1;
+  const targetIndex = leftTab.index + direction * neighborSize;
+  const splitPairs = [splitPair];
+  if (neighborPair) {
+    splitPairs.push({
+      splitViewId: neighborPair[0].splitViewId,
+      tabIds: neighborPair.map((tab) => tab.id)
+    });
+  }
+
+  await moveSplitViewsTogether(splitPair.tabIds, targetIndex, splitPairs);
+}
+
+async function moveSplitPairAcrossTab(pair, current, direction) {
+  const [leftTab] = sortTabs(pair);
+  if (
+    leftTab.pinned !== current.pinned ||
+    leftTab.groupId !== current.groupId
+  ) {
+    return false;
+  }
+
+  const targetIndex = direction > 0
+    ? current.index
+    : current.index - 1;
+  await moveSplitViewsTogether(
+    pair.map((tab) => tab.id),
+    targetIndex,
+    [{
+      splitViewId: leftTab.splitViewId,
+      tabIds: pair.map((tab) => tab.id)
+    }]
+  );
+  return true;
+}
+
 async function moveSelectedTab(tabId, direction, edgeTabIds) {
   const current = await chrome.tabs.get(tabId);
   const windowTabs = sortTabs(
     await chrome.tabs.query({ windowId: current.windowId })
   );
+
+  const currentPair = getSplitViewPair(current, windowTabs);
+  if (currentPair) {
+    await moveSplitViewPair(currentPair, direction, windowTabs);
+    return;
+  }
 
   if (current.groupId !== NO_GROUP_ID) {
     if (edgeTabIds.has(current.id)) {
@@ -580,6 +874,13 @@ async function moveSelectedTab(tabId, direction, edgeTabIds) {
     const neighbor = windowTabs.find(
       (tab) => tab.index === current.index + direction
     );
+    const neighborPair = neighbor && getSplitViewPair(neighbor, windowTabs);
+    if (
+      neighborPair &&
+      await moveSplitPairAcrossTab(neighborPair, current, direction)
+    ) {
+      return;
+    }
     if (neighbor?.groupId === current.groupId) {
       await chrome.tabs.move(current.id, {
         index: current.index + direction
@@ -591,6 +892,13 @@ async function moveSelectedTab(tabId, direction, edgeTabIds) {
   const neighbor = windowTabs.find(
     (tab) => tab.index === current.index + direction
   );
+  const neighborPair = neighbor && getSplitViewPair(neighbor, windowTabs);
+  if (
+    neighborPair &&
+    await moveSplitPairAcrossTab(neighborPair, current, direction)
+  ) {
+    return;
+  }
   if (
     neighbor &&
     !current.pinned &&
@@ -634,41 +942,67 @@ async function moveSelectedTab(tabId, direction, edgeTabIds) {
 }
 
 async function moveTabs(direction) {
-  const selectedTabs = sortTabs(await getOperationTabs());
-  if (selectedTabs.length === 0) {
+  const operationTabs = sortTabs(await getOperationTabs());
+  if (operationTabs.length === 0) {
     return;
   }
 
   const windowTabs = sortTabs(await chrome.tabs.query({
-    windowId: selectedTabs[0].windowId
+    windowId: operationTabs[0].windowId
   }));
+  const selectedTabs = expandSelectedTabsToSplitViews(
+    operationTabs,
+    windowTabs
+  );
   const edgeTabIds = getGroupEdgeTabIds(
     selectedTabs,
     windowTabs,
     direction
   );
-  const tabsToMove = selectedTabs.filter((tab) => !edgeTabIds.has(tab.id));
+  const moveUnits = getTabMoveUnits(selectedTabs, windowTabs);
+  const edgeUnits = moveUnits.filter((unit) =>
+    unit.tabIds.some((tabId) => edgeTabIds.has(tabId))
+  );
+  const tabsToMove = moveUnits.filter((unit) => !edgeUnits.includes(unit));
   if (direction > 0) {
     tabsToMove.reverse();
   }
 
-  for (const tab of selectedTabs.filter((candidate) => edgeTabIds.has(candidate.id))) {
-    await moveSelectedTab(tab.id, direction, edgeTabIds);
+  for (const unit of edgeUnits) {
+    await moveSelectedTab(unit.tabIds[0], direction, edgeTabIds);
   }
 
-  for (const tab of tabsToMove) {
-    await moveSelectedTab(tab.id, direction, edgeTabIds);
+  for (const unit of tabsToMove) {
+    await moveSelectedTab(unit.tabIds[0], direction, edgeTabIds);
   }
 }
 
 async function createWindowMoveEntries(selectedTabs) {
-  const tabs = await expandTabsToWholeGroups(selectedTabs);
+  const groupedTabs = await expandTabsToWholeGroups(selectedTabs);
+  const tabs = await expandTabsToWholeSplitViews(groupedTabs);
   const entries = [];
   const seenGroupIds = new Set();
+  const seenSplitViewIds = new Set();
 
   for (const tab of tabs) {
     if (tab.groupId === NO_GROUP_ID) {
-      entries.push({ type: "tab", tabId: tab.id, index: tab.index });
+      const pair = getSplitViewPair(tab, tabs);
+      if (pair) {
+        if (seenSplitViewIds.has(pair[0].splitViewId)) {
+          continue;
+        }
+        seenSplitViewIds.add(pair[0].splitViewId);
+        entries.push({
+          type: "split",
+          splitPair: {
+            splitViewId: pair[0].splitViewId,
+            tabIds: pair.map((pairTab) => pairTab.id)
+          },
+          index: pair[0].index
+        });
+      } else {
+        entries.push({ type: "tab", tabId: tab.id, index: tab.index });
+      }
       continue;
     }
 
@@ -681,10 +1015,15 @@ async function createWindowMoveEntries(selectedTabs) {
       (groupTab) => groupTab.groupId === tab.groupId
     );
     const group = await chrome.tabGroups.get(tab.groupId);
+    const splitPairs = getSplitViewPairs(groupTabs).map((pair) => ({
+      splitViewId: pair[0].splitViewId,
+      tabIds: pair.map((pairTab) => pairTab.id)
+    }));
     entries.push({
       type: "group",
       group,
       tabIds: groupTabs.map((groupTab) => groupTab.id),
+      splitPairs,
       index: groupTabs[0].index
     });
   }
@@ -694,37 +1033,66 @@ async function createWindowMoveEntries(selectedTabs) {
 
 async function moveWindowEntries(entries, windowId) {
   const movedGroups = [];
+  const splitPairsBySplitViewId = new Map();
   for (const entry of entries) {
-    if (entry.type === "tab") {
-      await chrome.tabs.move(entry.tabId, { windowId, index: -1 });
-      continue;
+    const splitPairs = entry.type === "split"
+      ? [entry.splitPair]
+      : entry.splitPairs || [];
+    for (const pair of splitPairs) {
+      splitPairsBySplitViewId.set(pair.splitViewId, pair);
+    }
+  }
+  const splitPairs = [...splitPairsBySplitViewId.values()];
+  const unsplitPairs = [];
+  try {
+    for (const pair of splitPairs) {
+      await chrome.tabs.unsplit(pair.splitViewId);
+      unsplitPairs.push(pair);
     }
 
-    const movedGroup = await chrome.tabGroups.move(entry.group.id, {
-      windowId,
-      index: -1
-    });
-    const groupId = movedGroup?.id ?? entry.group.id;
-    const currentGroup = await chrome.tabGroups.get(groupId);
-    const updates = {};
-    if (currentGroup.title !== entry.group.title) {
-      updates.title = entry.group.title || "";
+    for (const entry of entries) {
+      if (entry.type === "tab") {
+        await chrome.tabs.move(entry.tabId, { windowId, index: -1 });
+        continue;
+      }
+      if (entry.type === "split") {
+        await chrome.tabs.move(entry.splitPair.tabIds, {
+          windowId,
+          index: -1
+        });
+        continue;
+      }
+
+      const movedGroup = await chrome.tabGroups.move(entry.group.id, {
+        windowId,
+        index: -1
+      });
+      const groupId = movedGroup?.id ?? entry.group.id;
+      const currentGroup = await chrome.tabGroups.get(groupId);
+      const updates = {};
+      if (currentGroup.title !== entry.group.title) {
+        updates.title = entry.group.title || "";
+      }
+      if (currentGroup.color !== entry.group.color) {
+        updates.color = entry.group.color;
+      }
+      if (currentGroup.collapsed !== entry.group.collapsed) {
+        updates.collapsed = entry.group.collapsed;
+      }
+      if (Object.keys(updates).length > 0) {
+        await chrome.tabGroups.update(groupId, updates);
+      }
+      movedGroups.push({
+        ...currentGroup,
+        ...updates,
+        id: groupId,
+        collapsed: entry.group.collapsed
+      });
     }
-    if (currentGroup.color !== entry.group.color) {
-      updates.color = entry.group.color;
+  } finally {
+    for (const pair of unsplitPairs) {
+      await restoreSplitView(pair.tabIds);
     }
-    if (currentGroup.collapsed !== entry.group.collapsed) {
-      updates.collapsed = entry.group.collapsed;
-    }
-    if (Object.keys(updates).length > 0) {
-      await chrome.tabGroups.update(groupId, updates);
-    }
-    movedGroups.push({
-      ...currentGroup,
-      ...updates,
-      id: groupId,
-      collapsed: entry.group.collapsed
-    });
   }
   return movedGroups;
 }
@@ -736,6 +1104,7 @@ async function moveTabsToNewWindow() {
   }
 
   const entries = await createWindowMoveEntries(selectedTabs);
+  const tabsToHighlight = await expandTabsToWholeSplitViews(selectedTabs);
   const newWindow = await chrome.windows.create({ focused: false });
   const placeholderTabs = await chrome.tabs.query({ windowId: newWindow.id });
   const movedGroups = await moveWindowEntries(entries, newWindow.id);
@@ -745,8 +1114,8 @@ async function moveTabsToNewWindow() {
 
   await highlightTabsAndActivate(
     newWindow.id,
-    selectedTabs.map((tab) => tab.id),
-    selectedTabs[0].id
+    tabsToHighlight.map((tab) => tab.id),
+    selectedTabs.find((tab) => tab.active)?.id || selectedTabs[0].id
   );
   await preserveCollapsedGroups(movedGroups);
   await chrome.windows.update(newWindow.id, { focused: true });
@@ -778,11 +1147,12 @@ async function moveTabsBetweenWindows(direction) {
   }
 
   const entries = await createWindowMoveEntries(selectedTabs);
+  const tabsToHighlight = await expandTabsToWholeSplitViews(selectedTabs);
   const movedGroups = await moveWindowEntries(entries, targetWindow.id);
   await highlightTabsAndActivate(
     targetWindow.id,
-    selectedTabs.map((tab) => tab.id),
-    selectedTabs[0].id
+    tabsToHighlight.map((tab) => tab.id),
+    selectedTabs.find((tab) => tab.active)?.id || selectedTabs[0].id
   );
   await preserveCollapsedGroups(movedGroups);
   await chrome.windows.update(targetWindow.id, { focused: true });
