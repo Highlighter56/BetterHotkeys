@@ -32,7 +32,8 @@
 	},
 	"0_display-popup": {
 	  "suggested_key": {
-		"default": "Alt+Shift+M"
+		"default": "Alt+Shift+M",
+		"mac": "Option+Shift+M"
 	  },
 	  "description": "Display Popup"
 	},
@@ -42,13 +43,15 @@
 	},
     "2_duplicate-tab": {
       "suggested_key": {
-        "default": "Alt+Shift+D"
+        "default": "Alt+Shift+D",
+        "mac": "Option+Shift+D"
       },
       "description": "Duplicate"
     },
 	"3_new-window": {
 		"suggested_key": {
-		  "default": "Alt+N"
+		  "default": "Alt+N",
+		  "mac": "Option+N"
 		},
 	  "description": "Move Tab(s) to New Window"
 	},
@@ -57,7 +60,8 @@
     },
     "5_group-tabs": {
       "suggested_key": {
-        "default": "Alt+Shift+G"
+        "default": "Alt+Shift+G",
+        "mac": "Option+Shift+G"
       },
       "description": "Group/Ungroup Tabs"
     },
@@ -70,6 +74,9 @@
 	"8_cycle-previous": {
 	  "description": "Activate Left"
 	},
+    "9_toggle-split-view": {
+      "description": "Toggle Split View"
+    },
     "90_highlight-right": {
       "description": "Highlight Right"
     },

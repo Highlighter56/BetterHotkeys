@@ -20,20 +20,20 @@ Now you have successfully installed Better Hotkeys!
 
 ---
 
-Chrome allows each extention to set a max of 4 keybinds by default. Upon instalation, these commands will already be set:
+Chrome allows each extension to set up to four suggested shortcuts by default. These commands are preassigned (macOS uses the Option equivalents):
 * Display Popup - - - - - - - - - - - Alt+Shift+M
 * Duplicate - - - - - - - - - - - - - - Alt+Shift+D
 * Group/Ungroup - - - - - - - - - - Alt+Shift+G
 * Open tab(s) in New Window - - Alt+N
 
 
-To set the rest of the commands, either run **Display Popup** (press Alt+Shift+M) and then hit **Configure in Chrome**, or go to `chrome://extensions/shortcuts`. 
+On macOS, use Option+Shift+M to open the popup. To set other commands, either open the popup and hit **Configure in Chrome**, or go to `chrome://extensions/shortcuts`.
 
 Then find the section titled Better Hotkeys, and customize as you wish.
 
 ## Commands
 
-To see my recommended keybinds, run **Display Popup** (Alt+Shift+M), then enable **Display Recommended Commands**. My suggestions for each command will now appear in gray text on the bottom right of each commands bubble.
+To see my recommended keybinds, open **Display Popup**, then enable **Display Recommended Commands**. Suggestions are shown in gray and adapt to the detected operating system (Option/Command on macOS, Alt/Ctrl elsewhere).
 
 | Command | Description |
 | --- | --- |
@@ -44,6 +44,7 @@ To see my recommended keybinds, run **Display Popup** (Alt+Shift+M), then enable
 | Pin/Unpin | Toggles whether a tab is Pinned or Unpinned |
 | Group/Ungroup Tabs | If called on a group of tabs that are not currenlty gruoped, will group them. <br> If called while the active tab is already part of a group, will ungroup them |
 | Expand/Collapse Group | If called while the active tab is inside a group, will toggle whether a group is Collapsed or Expanded <br> If called outside a group, nothing will happen |
+| Toggle Split View | Toggles Split View for the active tab and a compatible neighbor, or pairs exactly two highlighted tabs. If the active tab is already in Split View, it unsplits it. More than two highlighted tabs do nothing. Recommended shortcut: Alt+Shift+N (Option+Shift+N on macOS); this is not preassigned. Requires Chrome 155+ and does nothing on unsupported versions. |
 | Activate Right/Left | Activates the tab to right/left of the currenlty active tab |
 | Highlight Right/Left | Highlights the currnet tab, and the tab to the Right/Left. <br> Can be called multipel times to highlight many tabs |
 | Move Tab(s) Right/Left | Moves the active tab(s) to the Right/Left |
@@ -58,8 +59,6 @@ To see my recommended keybinds, run **Display Popup** (Alt+Shift+M), then enable
 | Show Menu on Group | When Enabled, displays a menu allowing you to set the name and color of the newly created Groups |
 | Confirm Before Ungroup | When Enabled, asks the user to confirm before Ungrouping a set of tabs |
 | Display Recommended Commands | When Enabled, will display my recomended keybinds for each command in the pop up menu |
-
-
 
 ## Modifying the extension
 

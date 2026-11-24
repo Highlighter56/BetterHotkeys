@@ -13,6 +13,7 @@ const recommendedShortcuts = {
   "6_toggle-group-collapse": 	"Alt+Shift+U",
   "7_cycle-next": 				    "Alt+Period",
   "8_cycle-previous": 			  "Alt+Comma",
+  "9_toggle-split-view":       "Alt+Shift+N",
   "90_highlight-right": 		  "Alt+Shift+Period",
   "91_highlight-left": 			  "Alt+Shift+Comma",
   "92_move-next": 				    "Alt+Shift+L",
@@ -41,6 +42,7 @@ const commands = Object.entries(manifestCommands)
 
 const list = document.querySelector("#commands");
 const commandElements = new Map();
+const recommendedElements = new Map();
 
 for (const [name, label, fallbackShortcut, suggested] of commands) {
   const item = document.createElement("li");
@@ -59,6 +61,7 @@ for (const [name, label, fallbackShortcut, suggested] of commands) {
   item.append(labelElement, shortcutElement, suggestedElement);
   list.append(item);
   commandElements.set(name, shortcutElement);
+  recommendedElements.set(name, suggestedElement);
 }
 
 async function renderCurrentShortcuts() {
@@ -90,6 +93,22 @@ const settingControls = new Map([
   ["displayRecommendedCommands", document.querySelector("#display-recommended-commands")]
 ]);
 const settingsStatus = document.querySelector("#settings-status");
+
+async function renderRecommendedShortcuts() {
+  const { os } = await chrome.runtime.getPlatformInfo();
+  const isMac = os === "mac";
+
+  for (const [name, element] of recommendedElements) {
+    element.textContent = (recommendedShortcuts[name] || "")
+      .replace(/\bAlt\b/g, isMac ? "Option" : "Alt")
+      .replace(/\bCtrl\b/g, isMac ? "Command" : "Ctrl");
+  }
+}
+
+renderRecommendedShortcuts().catch((error) => {
+  settingsStatus.textContent = `Unable to detect the operating system for shortcut recommendations: ${error.message}`;
+  console.error("Unable to detect the operating system for shortcut recommendations.", error);
+});
 
 function updateRecommendedCommandsVisibility(isVisible) {
   list.classList.toggle("hide-recommendations", !isVisible);

@@ -222,8 +222,93 @@ function sortTabs(tabs) {
 
 
 /* ==========================================================
- * TAB ACTION HANDLERS (Duplicate, Pin, Group)
+ * TAB ACTION HANDLERS (Duplicate, Pin, Group, Split View)
  * ========================================================== */
+
+async function splitTabs(tabs) {
+  if (tabs.length !== 2) {
+    return;
+  }
+
+  const [leftTab, rightTab] = sortTabs(tabs);
+  if (
+    typeof leftTab.id !== "number" ||
+    typeof rightTab.id !== "number" ||
+    leftTab.windowId !== rightTab.windowId ||
+    leftTab.pinned !== rightTab.pinned ||
+    leftTab.groupId !== rightTab.groupId
+  ) {
+    return;
+  }
+
+  const noSplitViewId = chrome.tabs.SPLIT_VIEW_ID_NONE;
+  if (
+    (leftTab.splitViewId !== undefined && leftTab.splitViewId !== noSplitViewId) ||
+    (rightTab.splitViewId !== undefined && rightTab.splitViewId !== noSplitViewId)
+  ) {
+    return;
+  }
+
+  if (rightTab.index !== leftTab.index + 1) {
+    await chrome.tabs.move(rightTab.id, { index: leftTab.index + 1 });
+  }
+  await chrome.tabs.createSplit([leftTab.id, rightTab.id]);
+}
+
+async function toggleSplitView() {
+  if (
+    typeof chrome.tabs.createSplit !== "function" ||
+    typeof chrome.tabs.unsplit !== "function"
+  ) {
+    return;
+  }
+
+  const activeTab = await getActiveTab();
+  if (!activeTab || typeof activeTab.id !== "number") {
+    return;
+  }
+
+  const selectedTabs = sortTabs(await chrome.tabs.query({
+    highlighted: true,
+    windowId: activeTab.windowId
+  }));
+  if (selectedTabs.length > 2) {
+    return;
+  }
+
+  const noSplitViewId = chrome.tabs.SPLIT_VIEW_ID_NONE;
+  if (
+    activeTab.splitViewId !== undefined &&
+    activeTab.splitViewId !== noSplitViewId
+  ) {
+    await chrome.tabs.unsplit(activeTab.splitViewId);
+    return;
+  }
+
+  if (selectedTabs.length === 2) {
+    await splitTabs(selectedTabs);
+    return;
+  }
+
+  const compatibleTabs = sortTabs(await chrome.tabs.query({
+    windowId: activeTab.windowId
+  })).filter((tab) => (
+    tab.id !== activeTab.id &&
+    tab.pinned === activeTab.pinned &&
+    tab.groupId === activeTab.groupId &&
+    (tab.splitViewId === undefined || tab.splitViewId === noSplitViewId)
+  ));
+  const neighbor = compatibleTabs.sort(
+    (left, right) => (
+      Math.abs(left.index - activeTab.index) -
+      Math.abs(right.index - activeTab.index)
+    )
+  )[0];
+
+  if (neighbor) {
+    await splitTabs([activeTab, neighbor]);
+  }
+}
 
 async function duplicateTabs() {
   const tabs = sortTabs(await getOperationTabs());
@@ -718,6 +803,7 @@ const commandHandlers = {
   "7_cycle-next": () => cycleTab(1),
   "91_highlight-left": () => highlightAdjacentTab(-1),
   "90_highlight-right": () => highlightAdjacentTab(1),
+  "9_toggle-split-view": toggleSplitView,
   "93_move-previous": () => moveTabs(-1),
   "92_move-next": () => moveTabs(1),
   "5_group-tabs": groupTabs,
