@@ -29,7 +29,7 @@ Chrome allows each extension to set up to four suggested shortcuts by default. T
 
 On macOS, use Option+Shift+M to open the popup. To set other commands, either open the popup and hit **Configure in Chrome**, or go to `chrome://extensions/shortcuts`.
 
-Then find the section titled Better Hotkeys, and customize as you wish.
+Then find the section titled Better Hotkeys, and customize as you wish. After this update, Chrome may reset customized shortcuts because the internal command names changed; verify them here.
 
 ## Commands
 
@@ -42,9 +42,9 @@ To see my recommended keybinds, open **Display Popup**, then enable **Display Re
 | Duplicate | Duplicates the activate tab(s) |
 | Move Tab(s) to New Window | Moves the activate tab(s) to a new chrome window |
 | Pin/Unpin | Toggles whether a tab is Pinned or Unpinned |
+| Toggle Split View | Toggles Split View for the active tab and a compatible neighbor, or pairs exactly two highlighted tabs. If the active tab is already in Split View, it unsplits it. More than two highlighted tabs do nothing. Recommended shortcut: Alt+Shift+N (Option+Shift+N on macOS); this is not preassigned. Requires Chrome 155+ and does nothing on unsupported versions. |
 | Group/Ungroup Tabs | If called on a group of tabs that are not currenlty gruoped, will group them. <br> If called while the active tab is already part of a group, will ungroup them |
 | Expand/Collapse Group | If called while the active tab is inside a group, will toggle whether a group is Collapsed or Expanded <br> If called outside a group, nothing will happen |
-| Toggle Split View | Toggles Split View for the active tab and a compatible neighbor, or pairs exactly two highlighted tabs. If the active tab is already in Split View, it unsplits it. More than two highlighted tabs do nothing. Recommended shortcut: Alt+Shift+N (Option+Shift+N on macOS); this is not preassigned. Requires Chrome 155+ and does nothing on unsupported versions. |
 | Activate Right/Left | Activates the tab to right/left of the currenlty active tab |
 | Highlight Right/Left | Highlights the currnet tab, and the tab to the Right/Left. <br> Can be called multipel times to highlight many tabs |
 | Move Tab(s) Right/Left | Moves the active tab(s) to the Right/Left |

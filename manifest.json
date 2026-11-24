@@ -30,69 +30,69 @@
 	"_execute_action": {
 		"description": "Activate Extension"
 	},
-	"0_display-popup": {
+	"00_display-popup": {
 	  "suggested_key": {
 		"default": "Alt+Shift+M",
 		"mac": "Option+Shift+M"
 	  },
 	  "description": "Display Popup"
 	},
-	"1_focus-chrome": {
+	"01_focus-chrome": {
 	  "global": true,
 	  "description": "Focus Chrome"
 	},
-    "2_duplicate-tab": {
+    "02_duplicate-tab": {
       "suggested_key": {
         "default": "Alt+Shift+D",
         "mac": "Option+Shift+D"
       },
       "description": "Duplicate"
     },
-	"3_new-window": {
+	"03_new-window": {
 		"suggested_key": {
 		  "default": "Alt+N",
 		  "mac": "Option+N"
 		},
 	  "description": "Move Tab(s) to New Window"
 	},
-    "4_toggle-pin": {
+    "04_toggle-pin": {
       "description": "Pin/Unpin"
     },
-    "5_group-tabs": {
+    "05_toggle-split-view": {
+      "description": "Toggle Split View"
+    },
+    "06_group-tabs": {
       "suggested_key": {
         "default": "Alt+Shift+G",
         "mac": "Option+Shift+G"
       },
       "description": "Group/Ungroup Tabs"
     },
-    "6_toggle-group-collapse": {
+    "07_toggle-group-collapse": {
       "description": "Expand/Collapse Group"
     },
-	"7_cycle-next": {
+	"08_cycle-next": {
 	  "description": "Activate Right"
 	},
-	"8_cycle-previous": {
+	"09_cycle-previous": {
 	  "description": "Activate Left"
 	},
-    "9_toggle-split-view": {
-      "description": "Toggle Split View"
-    },
-    "90_highlight-right": {
+    "10_highlight-right": {
       "description": "Highlight Right"
     },
-    "91_highlight-left": {
+    "11_highlight-left": {
       "description": "Highlight Left"
     },
-    "92_move-next": {
+    "12_move-next": {
       "description": "Move Tab(s) Right"
     },
-    "93_move-previous": {
+    "13_move-previous": {
       "description": "Move Tab(s) Left"
     },
-    "94_move-window-next": {
+    "14_move-window-next": {
       "description": "Move Tab(s) to Next Window"
     },
-    "95_move-window-previous": {
+    "15_move-window-previous": {
       "description": "Move Tab(s) to Previous Window"
     }
   }

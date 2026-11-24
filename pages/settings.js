@@ -4,22 +4,22 @@ import { getSettings, updateSetting } from "../scripts/settings-store.js";
 
 // Internal Command Name		Recomended Keybind
 const recommendedShortcuts = {
-  "0_display-popup": 			    "Alt+Shift+M",
-  "1_focus-chrome": 			    "(Scope: Global) | Alt+Shift+C",
-  "2_duplicate-tab": 			    "Alt+Shift+D",
-  "3_new-window": 				    "Alt+N",
-  "4_toggle-pin": 				    "Alt+Shift+X",
-  "5_group-tabs": 				    "Alt+Shift+G",
-  "6_toggle-group-collapse": 	"Alt+Shift+U",
-  "7_cycle-next": 				    "Alt+Period",
-  "8_cycle-previous": 			  "Alt+Comma",
-  "9_toggle-split-view":       "Alt+Shift+N",
-  "90_highlight-right": 		  "Alt+Shift+Period",
-  "91_highlight-left": 			  "Alt+Shift+Comma",
-  "92_move-next": 				    "Alt+Shift+L",
-  "93_move-previous": 			  "Alt+Shift+K",
-  "94_move-window-next": 		  "Ctrl+Shift+L",
-  "95_move-window-previous": 	"Ctrl+Shift+K"
+  "00_display-popup": 			    "Alt+Shift+M",
+  "01_focus-chrome": 			    "(Scope: Global) | Alt+Shift+C",
+  "02_duplicate-tab": 			    "Alt+Shift+D",
+  "03_new-window": 				    "Alt+N",
+  "04_toggle-pin": 				    "Alt+Shift+X",
+  "05_toggle-split-view":       "Alt+Shift+N",
+  "06_group-tabs": 				    "Alt+Shift+G",
+  "07_toggle-group-collapse": 	"Alt+Shift+U",
+  "08_cycle-next": 				    "Alt+Period",
+  "09_cycle-previous": 			  "Alt+Comma",
+  "10_highlight-right": 		  "Alt+Shift+Period",
+  "11_highlight-left": 			  "Alt+Shift+Comma",
+  "12_move-next": 				    "Alt+Shift+L",
+  "13_move-previous": 			  "Alt+Shift+K",
+  "14_move-window-next": 		  "Ctrl+Shift+L",
+  "15_move-window-previous": 	"Ctrl+Shift+K"
 };
 
 const manifestCommands = chrome.runtime.getManifest().commands || {};
