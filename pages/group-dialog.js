@@ -12,7 +12,59 @@ const ungroupDescription = document.querySelector("#ungroup-description");
 const confirmUngroupButton = document.querySelector("#confirm-ungroup");
 const cancelUngroupButton = document.querySelector("#cancel-ungroup");
 const status = document.querySelector("#status");
+const colorInputs = [...groupForm.querySelectorAll('input[name="color"]')];
 let isSubmitting = false;
+let closeAfterSubmit = false;
+let titleForwardColorIndex = 0;
+let titleBackwardColorIndex = colorInputs.length - 1;
+let isReturningFromColorWheel = false;
+
+function focusColor(index) {
+  colorInputs[index]?.focus();
+}
+
+function handleColorTab(event) {
+  if (mode !== "customize" || event.key !== "Tab") {
+    return false;
+  }
+
+  if (document.activeElement === titleInput) {
+    event.preventDefault();
+    focusColor(event.shiftKey ? titleBackwardColorIndex : titleForwardColorIndex);
+    return true;
+  }
+
+  const currentIndex = colorInputs.indexOf(document.activeElement);
+  if (currentIndex < 0) {
+    return false;
+  }
+
+  event.preventDefault();
+  if (event.shiftKey && currentIndex > 0) {
+    focusColor(currentIndex - 1);
+  } else if (!event.shiftKey && currentIndex < colorInputs.length - 1) {
+    focusColor(currentIndex + 1);
+  } else {
+    titleForwardColorIndex = 0;
+    titleBackwardColorIndex = colorInputs.length - 1;
+    isReturningFromColorWheel = true;
+    titleInput.focus();
+  }
+  return true;
+}
+
+titleInput.addEventListener("focus", () => {
+  if (isReturningFromColorWheel) {
+    isReturningFromColorWheel = false;
+    return;
+  }
+
+  const selectedColorIndex = colorInputs.findIndex((input) => input.checked);
+  if (selectedColorIndex >= 0) {
+    titleForwardColorIndex = selectedColorIndex;
+  }
+  titleBackwardColorIndex = colorInputs.length - 1;
+});
 
 async function loadGroup() {
   if (!Number.isInteger(groupId)) {
@@ -49,8 +101,9 @@ async function loadGroup() {
   throw new Error("The requested group dialog mode is not supported.");
 }
 
-async function saveGroup() {
+async function saveGroup(closeOnFailure = false) {
   if (isSubmitting) {
+    closeAfterSubmit = closeAfterSubmit || closeOnFailure;
     return;
   }
   isSubmitting = true;
@@ -72,6 +125,10 @@ async function saveGroup() {
   } catch (error) {
     status.textContent = `Unable to update the group: ${error.message}`;
     isSubmitting = false;
+    if (closeOnFailure || closeAfterSubmit) {
+      console.error("Unable to apply group changes while dismissing the dialog.", error);
+      window.close();
+    }
   }
 }
 
@@ -110,11 +167,27 @@ document.querySelector("#cancel-ungroup").addEventListener("click", () => {
   window.close();
 });
 
+window.addEventListener("blur", () => {
+  if (mode === "ungroup") {
+    window.close();
+  } else {
+    void saveGroup(true);
+  }
+});
+
 document.addEventListener("keydown", (event) => {
+  if (handleColorTab(event)) {
+    return;
+  }
+
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
-    window.close();
+    if (mode === "ungroup") {
+      window.close();
+    } else {
+      void saveGroup(true);
+    }
     return;
   }
 

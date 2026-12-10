@@ -1,6 +1,11 @@
 /// <reference types="chrome"/>
 
 import { getSettings } from "./settings-store.js";
+import {
+  mergeActiveTabIntoSelection,
+  planCollapsedGroupCrossings,
+  planTabBlockMoves
+} from "./tab-movement.mjs";
 
 /**
  * Better Hotkeys - Background Service Worker
@@ -14,6 +19,13 @@ const DEFAULT_QUERY = {
 
 const WINDOW_FOCUS_DEBOUNCE_MS = 75;
 const NO_GROUP_ID = -1;
+const ACTION_ICON_PATHS = {
+  16: "icons/icon-16.png",
+  48: "icons/icon-48.png",
+  128: "icons/icon-128.png"
+};
+const ACTION_POPUP_TOGGLE_MESSAGE = "better-hotkeys.toggle-action-popup";
+const ICON_FRAME_DELAY_MS = 55;
 
 let chromeWindowQueue = [];
 let chromeHasFocus = false;
@@ -21,6 +33,13 @@ let isProgrammaticFocus = false;
 let focusLossTimer = null;
 let programmaticFocusTimer = null;
 let windowQueueReady;
+let iconFramesPromise = null;
+let focusAnimationPromise = null;
+let focusAnimationWindowId = null;
+let focusAnimationFrame = null;
+let focusAnimationAffectedTabIds = new Set();
+let hasPendingFocusAnimation = false;
+let pendingFocusAnimationWindowId = null;
 
 /* =================================v=========================
  * UTILITY HELPERS
@@ -29,6 +48,171 @@ let windowQueueReady;
 function removeWindowFromQueue(windowId) {
   chromeWindowQueue = chromeWindowQueue.filter((id) => id !== windowId);
 }
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function createFocusIconFrames() {
+  const response = await fetch(chrome.runtime.getURL(ACTION_ICON_PATHS[128]));
+  if (!response.ok) {
+    throw new Error(`Unable to load the Better Hotkeys icon (${response.status}).`);
+  }
+
+  const source = await createImageBitmap(await response.blob());
+  const frames = [];
+  for (const angle of [90, 180, 270]) {
+    const imageData = {};
+    for (const size of [16, 48, 128]) {
+      const canvas = new OffscreenCanvas(size, size);
+      const context = canvas.getContext("2d");
+      if (!context) {
+        throw new Error("Unable to create an icon animation canvas.");
+      }
+
+      context.translate(size / 2, size / 2);
+      context.rotate((angle * Math.PI) / 180);
+      context.drawImage(source, -size / 2, -size / 2, size, size);
+      imageData[size] = context.getImageData(0, 0, size, size);
+    }
+    frames.push(imageData);
+  }
+
+  source.close();
+  return frames;
+}
+
+function getFocusIconFrames() {
+  if (!iconFramesPromise) {
+    iconFramesPromise = createFocusIconFrames().catch((error) => {
+      iconFramesPromise = null;
+      throw error;
+    });
+  }
+  return iconFramesPromise;
+}
+
+async function setFocusIconForTab(tabId, icon) {
+  try {
+    if (icon === null) {
+      await chrome.action.setIcon({ path: ACTION_ICON_PATHS, tabId });
+    } else {
+      await chrome.action.setIcon({ imageData: icon, tabId });
+    }
+    return true;
+  } catch (error) {
+    try {
+      await chrome.tabs.get(tabId);
+    } catch {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function animateFocusedWindow(windowId) {
+  const [activeTab] = await chrome.tabs.query({ active: true, windowId });
+  if (!activeTab || typeof activeTab.id !== "number") {
+    return;
+  }
+
+  const frames = await getFocusIconFrames();
+  focusAnimationWindowId = windowId;
+  focusAnimationFrame = null;
+  focusAnimationAffectedTabIds = new Set();
+
+  try {
+    for (const frame of frames) {
+      const [currentTab] = await chrome.tabs.query({
+        active: true,
+        windowId
+      });
+      if (!currentTab || typeof currentTab.id !== "number") {
+        break;
+      }
+
+      focusAnimationFrame = frame;
+      focusAnimationAffectedTabIds.add(currentTab.id);
+      await setFocusIconForTab(currentTab.id, frame);
+      await delay(ICON_FRAME_DELAY_MS);
+    }
+  } finally {
+    focusAnimationWindowId = null;
+    focusAnimationFrame = null;
+    for (const tabId of focusAnimationAffectedTabIds) {
+      try {
+        await setFocusIconForTab(tabId, null);
+      } catch (error) {
+        console.error(
+          `Better Hotkeys failed to restore the icon for tab ${tabId}`,
+          error
+        );
+      }
+    }
+    focusAnimationAffectedTabIds = new Set();
+  }
+}
+
+async function runFocusAnimationQueue(windowId) {
+  let nextWindowId = windowId;
+  while (nextWindowId !== null) {
+    try {
+      await animateFocusedWindow(nextWindowId);
+    } catch (error) {
+      console.error(
+        `Better Hotkeys failed to animate focused window ${nextWindowId}`,
+        error
+      );
+    }
+
+    nextWindowId = hasPendingFocusAnimation
+      ? pendingFocusAnimationWindowId
+      : null;
+    hasPendingFocusAnimation = false;
+    pendingFocusAnimationWindowId = null;
+  }
+}
+
+function queueFocusAnimation(windowId) {
+  const nextWindowId = windowId === chrome.windows.WINDOW_ID_NONE
+    ? null
+    : windowId;
+
+  if (focusAnimationPromise) {
+    hasPendingFocusAnimation = true;
+    pendingFocusAnimationWindowId = nextWindowId;
+    return;
+  }
+
+  if (nextWindowId === null) {
+    return;
+  }
+
+  focusAnimationPromise = runFocusAnimationQueue(nextWindowId).finally(() => {
+    focusAnimationPromise = null;
+    hasPendingFocusAnimation = false;
+    pendingFocusAnimationWindowId = null;
+  });
+}
+
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+  if (
+    windowId !== focusAnimationWindowId ||
+    focusAnimationFrame === null
+  ) {
+    return;
+  }
+
+  focusAnimationAffectedTabIds.add(tabId);
+  try {
+    await setFocusIconForTab(tabId, focusAnimationFrame);
+  } catch (error) {
+    console.error(
+      `Better Hotkeys failed to animate tab ${tabId} in focused window ${windowId}`,
+      error
+    );
+  }
+});
 
 function addWindowToQueue(windowId, toFront = true) {
   removeWindowFromQueue(windowId);
@@ -178,18 +362,19 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
         console.error("Better Hotkeys failed to check Chrome focus", error);
       }
     }, WINDOW_FOCUS_DEBOUNCE_MS);
+    queueFocusAnimation(chrome.windows.WINDOW_ID_NONE);
     return;
   }
 
   chromeHasFocus = true;
-  if (isProgrammaticFocus) {
-    clearProgrammaticFocusGuard();
-    return;
-  }
-
   try {
     const window = await chrome.windows.get(windowId);
     if (window.type === "normal") {
+      queueFocusAnimation(windowId);
+      if (isProgrammaticFocus) {
+        clearProgrammaticFocusGuard();
+        return;
+      }
       addWindowToQueue(windowId);
     }
   } catch (error) {
@@ -200,6 +385,77 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 async function getActiveTab() {
   const tabs = await chrome.tabs.query(DEFAULT_QUERY);
   return tabs[0] || null;
+}
+
+async function getOpenActionPopupContexts() {
+  return chrome.runtime.getContexts({
+    contextTypes: ["POPUP"],
+    documentUrls: [chrome.runtime.getURL("pages/settings.html")]
+  });
+}
+
+async function closeOpenActionPopup() {
+  let contexts = await getOpenActionPopupContexts();
+  if (contexts.length === 0) {
+    return false;
+  }
+
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: ACTION_POPUP_TOGGLE_MESSAGE
+      });
+      if (response?.closed) {
+        return true;
+      }
+    } catch (error) {
+      lastError = error;
+    }
+
+    contexts = await getOpenActionPopupContexts();
+    if (contexts.length === 0) {
+      return true;
+    }
+    if (attempt < 2) {
+      await delay(30);
+    }
+  }
+
+  throw new Error(
+    "The open Better Hotkeys popup did not respond to the close request.",
+    lastError ? { cause: lastError } : undefined
+  );
+}
+
+async function displayPopup() {
+  if (await closeOpenActionPopup()) {
+    return;
+  }
+
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const activeWindow = windows.find((window) => window.focused);
+  if (!activeWindow || typeof activeWindow.id !== "number") {
+    console.info(
+      "Better Hotkeys skipped opening its popup because no browser window is focused."
+    );
+    return;
+  }
+
+  try {
+    await chrome.action.openPopup({ windowId: activeWindow.id });
+  } catch (error) {
+    const remainingWindows = await chrome.windows.getAll({
+      windowTypes: ["normal"]
+    });
+    if (!remainingWindows.some((window) => window.id === activeWindow.id)) {
+      console.info(
+        "Better Hotkeys skipped opening its popup because the target browser window closed."
+      );
+      return;
+    }
+    throw error;
+  }
 }
 
 async function getOperationTabs() {
@@ -213,7 +469,7 @@ async function getOperationTabs() {
     windowId: activeTab.windowId
   });
 
-  return highlightedTabs.length > 0 ? highlightedTabs : [activeTab];
+  return mergeActiveTabIntoSelection(highlightedTabs, activeTab);
 }
 
 function sortTabs(tabs) {
@@ -941,25 +1197,325 @@ async function moveSelectedTab(tabId, direction, edgeTabIds) {
   });
 }
 
+function getSelectedSplitPairs(tabIds, windowTabs) {
+  const selectedIds = new Set(tabIds);
+  return getSplitViewPairs(windowTabs)
+    .filter((pair) => pair.every((tab) => selectedIds.has(tab.id)))
+    .map((pair) => ({
+      splitViewId: pair[0].splitViewId,
+      tabIds: pair.map((tab) => tab.id)
+    }));
+}
+
+async function moveTabIdsAsBlockPreservingSplitViews(
+  tabIds,
+  targetIndex,
+  windowTabs
+) {
+  const selectedIds = new Set(tabIds);
+  const splitPairs = getSelectedSplitPairs(tabIds, windowTabs);
+  const unsplitPairs = [];
+  try {
+    for (const pair of splitPairs) {
+      await chrome.tabs.unsplit(pair.splitViewId);
+      unsplitPairs.push(pair);
+    }
+
+    const targetWindowId = windowTabs.find((tab) =>
+      selectedIds.has(tab.id)
+    )?.windowId;
+    if (typeof targetWindowId !== "number") {
+      throw new Error("Unable to move tabs because their browser window is unavailable.");
+    }
+
+    let currentTabs = sortTabs(await chrome.tabs.query({
+      windowId: targetWindowId
+    }));
+    const movePlan = planTabBlockMoves(
+      currentTabs,
+      tabIds,
+      targetIndex
+    );
+
+    for (const move of movePlan.moves) {
+      await chrome.tabs.move(move.tabId, { index: move.index });
+    }
+  } finally {
+    for (const pair of unsplitPairs) {
+      await restoreSplitView(pair.tabIds);
+    }
+  }
+}
+
+async function ungroupTabIdsPreservingSplitViews(tabIds, windowTabs) {
+  const splitPairs = getSelectedSplitPairs(tabIds, windowTabs);
+  const unsplitPairs = [];
+  try {
+    for (const pair of splitPairs) {
+      await chrome.tabs.unsplit(pair.splitViewId);
+      unsplitPairs.push(pair);
+    }
+    await chrome.tabs.ungroup(tabIds);
+  } finally {
+    for (const pair of unsplitPairs) {
+      await restoreSplitView(pair.tabIds);
+    }
+  }
+}
+
+async function groupTabIdsPreservingSplitViews(tabIds, groupId, windowTabs) {
+  const splitPairs = getSelectedSplitPairs(tabIds, windowTabs);
+  const unsplitPairs = [];
+  try {
+    for (const pair of splitPairs) {
+      await chrome.tabs.unsplit(pair.splitViewId);
+      unsplitPairs.push(pair);
+    }
+    await chrome.tabs.group({ tabIds, groupId });
+  } finally {
+    for (const pair of unsplitPairs) {
+      await restoreSplitView(pair.tabIds);
+    }
+  }
+}
+
+async function moveSelectedGroupBlocks(selectedIds, direction, windowId) {
+  const initialTabs = sortTabs(await chrome.tabs.query({ windowId }));
+  const groupIds = [...new Set(
+    initialTabs
+      .filter((tab) => selectedIds.has(tab.id) && tab.groupId !== NO_GROUP_ID)
+      .map((tab) => tab.groupId)
+  )];
+  groupIds.sort((leftId, rightId) => {
+    const leftIndex = initialTabs.find(
+      (tab) => tab.groupId === leftId
+    )?.index ?? 0;
+    const rightIndex = initialTabs.find(
+      (tab) => tab.groupId === rightId
+    )?.index ?? 0;
+    return direction > 0
+      ? rightIndex - leftIndex
+      : leftIndex - rightIndex;
+  });
+
+  const movedIds = new Set();
+  for (const groupId of groupIds) {
+    const windowTabs = sortTabs(await chrome.tabs.query({ windowId }));
+    const groupTabs = windowTabs.filter((tab) => tab.groupId === groupId);
+    const selectedGroupTabs = groupTabs.filter((tab) => selectedIds.has(tab.id));
+    if (groupTabs.length === 0 || selectedGroupTabs.length === 0) {
+      continue;
+    }
+
+    const groupEdge = direction < 0
+      ? groupTabs[0]
+      : groupTabs[groupTabs.length - 1];
+    if (!selectedGroupTabs.some((tab) => tab.id === groupEdge.id)) {
+      continue;
+    }
+
+    const group = await chrome.tabGroups.get(groupId);
+    const tabIds = selectedGroupTabs.map((tab) => tab.id);
+    await ungroupTabIdsPreservingSplitViews(tabIds, windowTabs);
+
+    const updatedTabs = sortTabs(await chrome.tabs.query({ windowId }));
+    const remainingGroupTabs = updatedTabs.filter(
+      (tab) => tab.groupId === groupId
+    );
+    const selectedPositions = updatedTabs.filter((tab) =>
+      tabIds.includes(tab.id)
+    );
+    const firstSelectedTab = selectedPositions[0];
+    if (!firstSelectedTab) {
+      throw new Error("Selected tabs disappeared while leaving their group.");
+    }
+    const targetIndex = remainingGroupTabs.length > 0
+      ? direction > 0
+        ? remainingGroupTabs[remainingGroupTabs.length - 1].index + 1 -
+          selectedPositions.filter(
+            (tab) => tab.index <= remainingGroupTabs[remainingGroupTabs.length - 1].index
+          ).length
+        : remainingGroupTabs[0].index -
+          selectedPositions.filter(
+            (tab) => tab.index < remainingGroupTabs[0].index
+          ).length
+      : Math.max(
+          firstSelectedTab.index + direction,
+          0
+        );
+
+    await moveTabIdsAsBlockPreservingSplitViews(
+      tabIds,
+      targetIndex,
+      updatedTabs
+    );
+    if (group.collapsed && remainingGroupTabs.length > 0) {
+      await preserveCollapsedGroups([group]);
+    }
+
+    for (const tabId of tabIds) {
+      movedIds.add(tabId);
+    }
+  }
+
+  return movedIds;
+}
+
+async function moveOutsideSelectionIntoGroup(
+  selectedIds,
+  excludedIds,
+  direction,
+  windowId
+) {
+  const windowTabs = sortTabs(await chrome.tabs.query({ windowId }));
+  const groups = await chrome.tabGroups.query({ windowId });
+  const groupsById = new Map(groups.map((group) => [group.id, group]));
+  const outsideTabs = windowTabs.filter((tab) =>
+    selectedIds.has(tab.id) &&
+    !excludedIds.has(tab.id) &&
+    tab.groupId === NO_GROUP_ID &&
+    !tab.pinned
+  );
+  const candidates = [];
+
+  for (const tab of outsideTabs) {
+    const neighbor = windowTabs.find(
+      (candidate) => candidate.index === tab.index + direction
+    );
+    const group = neighbor && groupsById.get(neighbor.groupId);
+    if (group && !group.collapsed) {
+      candidates.push({ group, index: neighbor.index });
+    }
+  }
+
+  candidates.sort((left, right) => (
+    direction > 0
+      ? left.index - right.index
+      : right.index - left.index
+  ));
+  const targetGroup = candidates[0]?.group;
+  if (!targetGroup || outsideTabs.length === 0) {
+    return new Set();
+  }
+
+  const tabIds = outsideTabs.map((tab) => tab.id);
+  await groupTabIdsPreservingSplitViews(tabIds, targetGroup.id, windowTabs);
+
+  const groupedTabs = sortTabs(await chrome.tabs.query({ windowId }));
+  const groupTabs = groupedTabs.filter(
+    (tab) => tab.groupId === targetGroup.id
+  );
+  const selectedGroupTabs = groupTabs.filter((tab) => tabIds.includes(tab.id));
+  const otherGroupTabs = groupTabs.filter((tab) => !tabIds.includes(tab.id));
+  if (selectedGroupTabs.length === tabIds.length && otherGroupTabs.length > 0) {
+    const targetIndex = direction > 0
+      ? otherGroupTabs[0].index - selectedGroupTabs.filter(
+          (tab) => tab.index < otherGroupTabs[0].index
+        ).length
+      : otherGroupTabs[otherGroupTabs.length - 1].index + 1 -
+        selectedGroupTabs.filter(
+          (tab) => tab.index <= otherGroupTabs[otherGroupTabs.length - 1].index
+        ).length;
+    await moveTabIdsAsBlockPreservingSplitViews(
+      tabIds,
+      targetIndex,
+      groupedTabs
+    );
+  }
+
+  return new Set(tabIds);
+}
+
 async function moveTabs(direction) {
   const operationTabs = sortTabs(await getOperationTabs());
   if (operationTabs.length === 0) {
     return;
   }
 
-  const windowTabs = sortTabs(await chrome.tabs.query({
-    windowId: operationTabs[0].windowId
-  }));
+  const windowId = operationTabs[0].windowId;
+  let windowTabs = sortTabs(await chrome.tabs.query({ windowId }));
   const selectedTabs = expandSelectedTabsToSplitViews(
     operationTabs,
     windowTabs
   );
+  const selectedIds = new Set(selectedTabs.map((tab) => tab.id));
+  const groupExitIds = await moveSelectedGroupBlocks(
+    selectedIds,
+    direction,
+    windowId
+  );
+
+  windowTabs = sortTabs(await chrome.tabs.query({ windowId }));
+  const collapsedGroups = (await chrome.tabGroups.query({ windowId }))
+    .filter((group) => group.collapsed);
+  const collapsedGroupMoves = planCollapsedGroupCrossings(
+    windowTabs,
+    collapsedGroups.map((group) => group.id),
+    [...selectedIds],
+    direction
+  );
+  const collapsedCrossingIds = new Set();
+  for (const move of collapsedGroupMoves) {
+    const currentTabs = sortTabs(await chrome.tabs.query({ windowId }));
+    const currentGroupTabs = currentTabs.filter(
+      (tab) => tab.groupId === move.groupId
+    );
+    if (currentGroupTabs.length === 0) {
+      continue;
+    }
+
+    const selectedCrossingTabs = currentTabs.filter((tab) =>
+      move.tabIds.includes(tab.id)
+    );
+    const targetIndex = direction > 0
+      ? currentGroupTabs[currentGroupTabs.length - 1].index + 1 -
+        selectedCrossingTabs.filter(
+          (tab) => tab.index <= currentGroupTabs[currentGroupTabs.length - 1].index
+        ).length
+      : currentGroupTabs[0].index - selectedCrossingTabs.filter(
+          (tab) => tab.index < currentGroupTabs[0].index
+        ).length;
+    await moveTabIdsAsBlockPreservingSplitViews(
+      move.tabIds,
+      targetIndex,
+      currentTabs
+    );
+    for (const tabId of move.tabIds) {
+      collapsedCrossingIds.add(tabId);
+    }
+  }
+
+  const excludedIds = new Set([...groupExitIds, ...collapsedCrossingIds]);
+  const groupJoinIds = await moveOutsideSelectionIntoGroup(
+    selectedIds,
+    excludedIds,
+    direction,
+    windowId
+  );
+  const movedIds = new Set([
+    ...groupExitIds,
+    ...collapsedCrossingIds,
+    ...groupJoinIds
+  ]);
+  windowTabs = sortTabs(await chrome.tabs.query({ windowId }));
+  const remainingSelectedTabs = windowTabs.filter(
+    (tab) => selectedIds.has(tab.id) && !movedIds.has(tab.id)
+  );
+  if (remainingSelectedTabs.length === 0) {
+    const currentGroups = await chrome.tabGroups.query({ windowId });
+    const currentGroupIds = new Set(currentGroups.map((group) => group.id));
+    await preserveCollapsedGroups(
+      collapsedGroups.filter((group) => currentGroupIds.has(group.id))
+    );
+    return;
+  }
+
   const edgeTabIds = getGroupEdgeTabIds(
-    selectedTabs,
+    remainingSelectedTabs,
     windowTabs,
     direction
   );
-  const moveUnits = getTabMoveUnits(selectedTabs, windowTabs);
+  const moveUnits = getTabMoveUnits(remainingSelectedTabs, windowTabs);
   const edgeUnits = moveUnits.filter((unit) =>
     unit.tabIds.some((tabId) => edgeTabIds.has(tabId))
   );
@@ -975,6 +1531,12 @@ async function moveTabs(direction) {
   for (const unit of tabsToMove) {
     await moveSelectedTab(unit.tabIds[0], direction, edgeTabIds);
   }
+
+  const currentGroups = await chrome.tabGroups.query({ windowId });
+  const currentGroupIds = new Set(currentGroups.map((group) => group.id));
+  await preserveCollapsedGroups(
+    collapsedGroups.filter((group) => currentGroupIds.has(group.id))
+  );
 }
 
 async function createWindowMoveEntries(selectedTabs) {
@@ -1165,22 +1727,22 @@ async function moveTabsBetweenWindows(direction) {
 
 // Map manifest command names to their respective handler functions
 const commandHandlers = {
-  "00_display-popup": () => chrome.action.openPopup(),
+  "00_display-popup": displayPopup,
   "01_focus-chrome": focusChrome,
   "02_duplicate-tab": duplicateTabs,
+  "03_new-window": moveTabsToNewWindow,
   "04_toggle-pin": togglePin,
-  "09_cycle-previous": () => cycleTab(-1),
-  "08_cycle-next": () => cycleTab(1),
-  "11_highlight-left": () => highlightAdjacentTab(-1),
-  "10_highlight-right": () => highlightAdjacentTab(1),
   "05_toggle-split-view": toggleSplitView,
-  "13_move-previous": () => moveTabs(-1),
-  "12_move-next": () => moveTabs(1),
   "06_group-tabs": groupTabs,
   "07_toggle-group-collapse": toggleGroupCollapse,
-  "03_new-window": moveTabsToNewWindow,
-  "15_move-window-previous": () => moveTabsBetweenWindows(-1),
-  "14_move-window-next": () => moveTabsBetweenWindows(1)
+  "08_cycle-next": () => cycleTab(1),
+  "09_cycle-previous": () => cycleTab(-1),
+  "10_highlight-right": () => highlightAdjacentTab(1),
+  "11_highlight-left": () => highlightAdjacentTab(-1),
+  "12_move-next": () => moveTabs(1),
+  "13_move-previous": () => moveTabs(-1),
+  "14_move-window-next": () => moveTabsBetweenWindows(1),
+  "15_move-window-previous": () => moveTabsBetweenWindows(-1)
 };
 
 chrome.commands.onCommand.addListener(async (command) => {

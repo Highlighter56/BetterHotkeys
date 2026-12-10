@@ -9,17 +9,17 @@ const recommendedShortcuts = {
   "02_duplicate-tab": 			    "Alt+Shift+D",
   "03_new-window": 				    "Alt+N",
   "04_toggle-pin": 				    "Alt+Shift+X",
-  "05_toggle-split-view":       "Alt+Shift+N",
+  "05_toggle-split-view":       	"Alt+Shift+N",
   "06_group-tabs": 				    "Alt+Shift+G",
-  "07_toggle-group-collapse": 	"Alt+Shift+U",
+  "07_toggle-group-collapse": 		"Alt+Shift+U",
   "08_cycle-next": 				    "Alt+Period",
-  "09_cycle-previous": 			  "Alt+Comma",
-  "10_highlight-right": 		  "Alt+Shift+Period",
-  "11_highlight-left": 			  "Alt+Shift+Comma",
+  "09_cycle-previous": 			  	"Alt+Comma",
+  "10_highlight-right": 		  	"Alt+Shift+Period",
+  "11_highlight-left": 			  	"Alt+Shift+Comma",
   "12_move-next": 				    "Alt+Shift+L",
-  "13_move-previous": 			  "Alt+Shift+K",
-  "14_move-window-next": 		  "Ctrl+Shift+L",
-  "15_move-window-previous": 	"Ctrl+Shift+K"
+  "13_move-previous": 			  	"Alt+Shift+K",
+  "14_move-window-next": 		  	"Ctrl+Shift+L",
+  "15_move-window-previous": 		"Ctrl+Shift+K"
 };
 
 const manifestCommands = chrome.runtime.getManifest().commands || {};
@@ -29,22 +29,19 @@ const commands = Object.entries(manifestCommands)
     Number(leftName.split("_", 1)[0]) - Number(rightName.split("_", 1)[0])
   ))
   .map(([name, command]) => {
-    const suggestedShortcut = typeof command.suggested_key === "string"
-      ? command.suggested_key
-      : command.suggested_key?.default;
     return [
       name,
       command.description,
-      suggestedShortcut || "Assign in Chrome",
       recommendedShortcuts[name] || ""
     ];
   });
 
 const list = document.querySelector("#commands");
+const settingsStatus = document.querySelector("#settings-status");
 const commandElements = new Map();
 const recommendedElements = new Map();
 
-for (const [name, label, fallbackShortcut, suggested] of commands) {
+for (const [name, label, suggested] of commands) {
   const item = document.createElement("li");
 
   const labelElement = document.createElement("span");
@@ -52,7 +49,7 @@ for (const [name, label, fallbackShortcut, suggested] of commands) {
   labelElement.textContent = label;
 
   const shortcutElement = document.createElement("kbd");
-  shortcutElement.textContent = fallbackShortcut || "Unassigned";
+  shortcutElement.textContent = "Loading...";
 
   const suggestedElement = document.createElement("span");
   suggestedElement.className = "command-suggested";
@@ -66,6 +63,10 @@ for (const [name, label, fallbackShortcut, suggested] of commands) {
 
 async function renderCurrentShortcuts() {
   const assignments = await chrome.commands.getAll();
+  for (const element of commandElements.values()) {
+    element.textContent = "Unassigned";
+  }
+
   for (const assignment of assignments) {
     const element = commandElements.get(assignment.name);
     if (element) {
@@ -75,7 +76,25 @@ async function renderCurrentShortcuts() {
 }
 
 renderCurrentShortcuts().catch((error) => {
+  for (const element of commandElements.values()) {
+    element.textContent = "Unavailable";
+  }
+  settingsStatus.textContent =
+    "Unable to load current shortcut assignments from Chrome.";
   console.error("Unable to read Chrome shortcut assignments.", error);
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (
+    message?.type !== "better-hotkeys.toggle-action-popup" ||
+    !chrome.extension.getViews({ type: "popup" }).includes(window)
+  ) {
+    return false;
+  }
+
+  sendResponse({ closed: true });
+  window.close();
+  return false;
 });
 
 const configureButton = document.querySelector("#configure-btn");
@@ -92,7 +111,6 @@ const settingControls = new Map([
   ["confirmUngroup", document.querySelector("#confirm-ungroup")],
   ["displayRecommendedCommands", document.querySelector("#display-recommended-commands")]
 ]);
-const settingsStatus = document.querySelector("#settings-status");
 
 async function renderRecommendedShortcuts() {
   const { os } = await chrome.runtime.getPlatformInfo();
