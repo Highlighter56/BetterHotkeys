@@ -6,6 +6,11 @@ import {
   planCollapsedGroupCrossings,
   planTabBlockMoves
 } from "./tab-movement.mjs";
+import { createRotationAngles } from "./icon-animation.mjs";
+import {
+  getWindowActionIconData,
+  resolveWindowFocusTransition
+} from "./icon-focus.mjs";
 
 /**
  * Better Hotkeys - Background Service Worker
@@ -21,19 +26,35 @@ const WINDOW_FOCUS_DEBOUNCE_MS = 75;
 const NO_GROUP_ID = -1;
 const ACTION_ICON_PATHS = {
   16: "icons/icon-16.png",
+  32: "icons/icon-32.png",
   48: "icons/icon-48.png",
   128: "icons/icon-128.png"
 };
+const INACTIVE_ACTION_ICON_PATHS = {
+  16: "icons/icon-16-gray.png",
+  32: "icons/icon-32-gray.png",
+  48: "icons/icon-48-gray.png",
+  128: "icons/icon-128-gray.png"
+};
+const ACTION_ICON_SIZES = [16, 32, 48, 128];
 const ACTION_POPUP_TOGGLE_MESSAGE = "better-hotkeys.toggle-action-popup";
-const ICON_FRAME_DELAY_MS = 55;
+// Adjust these three values to tune the focus icon animation.
+const ICON_ROTATION_COUNT = 1;
+const ICON_ROTATION_STEP_DEGREES = 45;
+const ICON_ROTATION_STEP_DELAY_MS = 70;
 
 let chromeWindowQueue = [];
 let chromeHasFocus = false;
+let focusedChromeWindowId = null;
 let isProgrammaticFocus = false;
 let focusLossTimer = null;
+let focusLossPending = false;
+let focusChangeGeneration = 0;
 let programmaticFocusTimer = null;
 let windowQueueReady;
+let actionIconOperationQueue = Promise.resolve();
 let iconFramesPromise = null;
+let actionIconImageDataPromise = null;
 let focusAnimationPromise = null;
 let focusAnimationWindowId = null;
 let focusAnimationFrame = null;
@@ -61,9 +82,13 @@ async function createFocusIconFrames() {
 
   const source = await createImageBitmap(await response.blob());
   const frames = [];
-  for (const angle of [90, 180, 270]) {
+  const rotationAngles = createRotationAngles(
+    ICON_ROTATION_COUNT,
+    ICON_ROTATION_STEP_DEGREES
+  );
+  for (const angle of rotationAngles) {
     const imageData = {};
-    for (const size of [16, 48, 128]) {
+    for (const size of ACTION_ICON_SIZES) {
       const canvas = new OffscreenCanvas(size, size);
       const context = canvas.getContext("2d");
       if (!context) {
@@ -92,13 +117,52 @@ function getFocusIconFrames() {
   return iconFramesPromise;
 }
 
-async function setFocusIconForTab(tabId, icon) {
-  try {
-    if (icon === null) {
-      await chrome.action.setIcon({ path: ACTION_ICON_PATHS, tabId });
-    } else {
-      await chrome.action.setIcon({ imageData: icon, tabId });
+async function loadActionIconImageData(iconPaths) {
+  const imageData = {};
+  for (const [size, path] of Object.entries(iconPaths)) {
+    const response = await fetch(chrome.runtime.getURL(path));
+    if (!response.ok) {
+      throw new Error(`Unable to load icon ${path} (${response.status}).`);
     }
+
+    const bitmap = await createImageBitmap(await response.blob());
+    try {
+      const dimension = Number(size);
+      const canvas = new OffscreenCanvas(dimension, dimension);
+      const context = canvas.getContext("2d");
+      if (!context) {
+        throw new Error(`Unable to create an icon canvas for ${path}.`);
+      }
+
+      context.drawImage(bitmap, 0, 0, dimension, dimension);
+      imageData[size] = context.getImageData(0, 0, dimension, dimension);
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  return imageData;
+}
+
+function getActionIconImageData() {
+  if (!actionIconImageDataPromise) {
+    actionIconImageDataPromise = Promise.all([
+      loadActionIconImageData(ACTION_ICON_PATHS),
+      loadActionIconImageData(INACTIVE_ACTION_ICON_PATHS)
+    ]).then(([focused, unfocused]) => ({ focused, unfocused })).catch((error) => {
+      actionIconImageDataPromise = null;
+      throw error;
+    });
+  }
+  return actionIconImageDataPromise;
+}
+
+async function setActionIconForTab(tabId, iconOptions, shouldApply = () => true) {
+  try {
+    if (!shouldApply()) {
+      return false;
+    }
+    await chrome.action.setIcon({ ...iconOptions, tabId });
     return true;
   } catch (error) {
     try {
@@ -110,38 +174,114 @@ async function setFocusIconForTab(tabId, icon) {
   }
 }
 
+function queueActionIconOperation(operation) {
+  const operationPromise = actionIconOperationQueue.then(operation);
+  actionIconOperationQueue = operationPromise.catch(() => {});
+  return operationPromise;
+}
+
+function queueActionIconForTab(tabId, iconOptions, shouldApply) {
+  return queueActionIconOperation(() =>
+    setActionIconForTab(tabId, iconOptions, shouldApply)
+  );
+}
+
+function queueActionIconSync() {
+  return queueActionIconOperation(async () => {
+    const focusedWindowId = focusedChromeWindowId;
+    const iconData = await getActionIconImageData();
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(tabs.map(async (tab) => {
+      if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
+        return;
+      }
+
+      try {
+        await setActionIconForTab(
+          tab.id,
+          {
+            imageData: getWindowActionIconData(
+              iconData,
+              tab.windowId,
+              focusedWindowId
+            )
+          }
+        );
+      } catch (error) {
+        console.error(
+          `Better Hotkeys failed to update the toolbar icon for tab ${tab.id}`,
+          error
+        );
+      }
+    }));
+  });
+}
+
 async function animateFocusedWindow(windowId) {
+  if (focusedChromeWindowId !== windowId) {
+    return;
+  }
+
   const [activeTab] = await chrome.tabs.query({ active: true, windowId });
   if (!activeTab || typeof activeTab.id !== "number") {
     return;
   }
 
   const frames = await getFocusIconFrames();
+  if (focusedChromeWindowId !== windowId) {
+    return;
+  }
+
   focusAnimationWindowId = windowId;
   focusAnimationFrame = null;
   focusAnimationAffectedTabIds = new Set();
 
   try {
     for (const frame of frames) {
+      if (focusedChromeWindowId !== windowId) {
+        break;
+      }
+
       const [currentTab] = await chrome.tabs.query({
         active: true,
         windowId
       });
-      if (!currentTab || typeof currentTab.id !== "number") {
+      if (
+        focusedChromeWindowId !== windowId ||
+        !currentTab ||
+        typeof currentTab.id !== "number"
+      ) {
         break;
       }
 
       focusAnimationFrame = frame;
       focusAnimationAffectedTabIds.add(currentTab.id);
-      await setFocusIconForTab(currentTab.id, frame);
-      await delay(ICON_FRAME_DELAY_MS);
+      await queueActionIconForTab(
+        currentTab.id,
+        { imageData: frame },
+        () => focusedChromeWindowId === windowId
+      );
+      await delay(ICON_ROTATION_STEP_DELAY_MS);
     }
   } finally {
     focusAnimationWindowId = null;
     focusAnimationFrame = null;
     for (const tabId of focusAnimationAffectedTabIds) {
       try {
-        await setFocusIconForTab(tabId, null);
+        await queueActionIconOperation(async () => {
+          const iconData = await getActionIconImageData();
+          const tab = await chrome.tabs.get(tabId);
+          await setActionIconForTab(
+            tabId,
+            {
+              imageData: getWindowActionIconData(
+                iconData,
+                tab.windowId,
+                focusedChromeWindowId
+              )
+            }
+          );
+        });
       } catch (error) {
         console.error(
           `Better Hotkeys failed to restore the icon for tab ${tabId}`,
@@ -204,11 +344,62 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   }
 
   focusAnimationAffectedTabIds.add(tabId);
+  const frame = focusAnimationFrame;
   try {
-    await setFocusIconForTab(tabId, focusAnimationFrame);
+    await queueActionIconForTab(
+      tabId,
+      { imageData: frame },
+      () => focusedChromeWindowId === windowId
+    );
   } catch (error) {
     console.error(
       `Better Hotkeys failed to animate tab ${tabId} in focused window ${windowId}`,
+      error
+    );
+  }
+});
+
+chrome.tabs.onCreated.addListener(async (tab) => {
+  if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
+    return;
+  }
+
+  try {
+    await ensureWindowQueueReady();
+    const iconData = await getActionIconImageData();
+    await queueActionIconForTab(tab.id, {
+      imageData: getWindowActionIconData(
+        iconData,
+        tab.windowId,
+        focusedChromeWindowId
+      )
+    });
+  } catch (error) {
+    console.error(
+      `Better Hotkeys failed to set the toolbar icon for new tab ${tab.id}`,
+      error
+    );
+  }
+});
+
+chrome.tabs.onAttached.addListener(async (tabId, attachInfo) => {
+  if (typeof attachInfo.windowId !== "number") {
+    return;
+  }
+
+  try {
+    await ensureWindowQueueReady();
+    const iconData = await getActionIconImageData();
+    await queueActionIconForTab(tabId, {
+      imageData: getWindowActionIconData(
+        iconData,
+        attachInfo.windowId,
+        focusedChromeWindowId
+      )
+    });
+  } catch (error) {
+    console.error(
+      `Better Hotkeys failed to update the toolbar icon for moved tab ${tabId}`,
       error
     );
   }
@@ -235,6 +426,8 @@ async function initializeWindowQueue() {
     ...remainingWindows.map((window) => window.id)
   ];
   chromeHasFocus = Boolean(focusedWindow);
+  focusedChromeWindowId = focusedWindow?.id ?? null;
+  await queueActionIconSync();
 }
 
 function ensureWindowQueueReady() {
@@ -347,30 +540,82 @@ chrome.windows.onRemoved.addListener((windowId) => {
 });
 
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  const eventGeneration = ++focusChangeGeneration;
   if (focusLossTimer !== null) {
     clearTimeout(focusLossTimer);
     focusLossTimer = null;
   }
 
   if (windowId === chrome.windows.WINDOW_ID_NONE) {
+    focusLossPending = true;
     focusLossTimer = setTimeout(async () => {
       focusLossTimer = null;
       try {
-        const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-        chromeHasFocus = windows.some((window) => window.focused);
+        const actionPopupOpen = await isActionPopupOpen();
+        if (eventGeneration !== focusChangeGeneration) {
+          return;
+        }
+
+        const transition = resolveWindowFocusTransition(
+          focusedChromeWindowId,
+          null,
+          { actionPopupOpen }
+        );
+        focusedChromeWindowId = transition.focusedWindowId;
+        chromeHasFocus = actionPopupOpen;
+        focusLossPending = false;
+        if (actionPopupOpen) {
+          return;
+        }
+
+        await queueActionIconSync();
       } catch (error) {
-        console.error("Better Hotkeys failed to check Chrome focus", error);
+        focusLossPending = false;
+        console.error("Better Hotkeys failed to update icons after focus loss", error);
       }
     }, WINDOW_FOCUS_DEBOUNCE_MS);
     queueFocusAnimation(chrome.windows.WINDOW_ID_NONE);
     return;
   }
 
-  chromeHasFocus = true;
   try {
+    await ensureWindowQueueReady();
     const window = await chrome.windows.get(windowId);
+    if (eventGeneration !== focusChangeGeneration) {
+      return;
+    }
+
+    let actionPopupOpen = false;
+    if (window.type === "popup") {
+      await delay(WINDOW_FOCUS_DEBOUNCE_MS);
+      if (eventGeneration !== focusChangeGeneration) {
+        return;
+      }
+      actionPopupOpen = await isActionPopupOpen();
+    }
+
+    if (eventGeneration !== focusChangeGeneration) {
+      return;
+    }
+
+    const transition = resolveWindowFocusTransition(
+      focusedChromeWindowId,
+      window.type === "normal" ? window.id : null,
+      { actionPopupOpen, focusLossPending }
+    );
+    focusedChromeWindowId = transition.focusedWindowId;
+    focusLossPending = false;
+    chromeHasFocus = true;
+    if (actionPopupOpen) {
+      return;
+    }
+
+    await queueActionIconSync();
+
     if (window.type === "normal") {
-      queueFocusAnimation(windowId);
+      if (transition.shouldAnimate) {
+        queueFocusAnimation(windowId);
+      }
       if (isProgrammaticFocus) {
         clearProgrammaticFocusGuard();
         return;
@@ -392,6 +637,15 @@ async function getOpenActionPopupContexts() {
     contextTypes: ["POPUP"],
     documentUrls: [chrome.runtime.getURL("pages/settings.html")]
   });
+}
+
+async function isActionPopupOpen() {
+  try {
+    return (await getOpenActionPopupContexts()).length > 0;
+  } catch (error) {
+    console.error("Better Hotkeys failed to inspect the action popup", error);
+    return false;
+  }
 }
 
 async function closeOpenActionPopup() {
