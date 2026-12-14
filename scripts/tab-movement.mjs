@@ -13,6 +13,28 @@ export function mergeActiveTabIntoSelection(selectedTabs, activeTab) {
   );
 }
 
+export function planGroupCollapseStateUpdates(expectedGroups, currentGroups) {
+  const currentGroupsById = new Map(
+    currentGroups.map((group) => [group.id, group])
+  );
+  const updates = [];
+
+  for (const expectedGroup of expectedGroups) {
+    const currentGroup = currentGroupsById.get(expectedGroup.id);
+    if (!currentGroup) {
+      throw new Error(`Tab group ${expectedGroup.id} no longer exists.`);
+    }
+    if (currentGroup.collapsed !== expectedGroup.collapsed) {
+      updates.push({
+        groupId: expectedGroup.id,
+        collapsed: expectedGroup.collapsed
+      });
+    }
+  }
+
+  return updates;
+}
+
 export function planTabBlockMoves(tabs, tabIds, targetIndex) {
   if (!Number.isInteger(targetIndex)) {
     throw new TypeError("Tab block target index must be an integer.");

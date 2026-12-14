@@ -3,6 +3,7 @@
 import { getSettings } from "./settings-store.js";
 import {
   mergeActiveTabIntoSelection,
+  planGroupCollapseStateUpdates,
   planCollapsedGroupCrossings,
   planTabBlockMoves
 } from "./tab-movement.mjs";
@@ -1119,12 +1120,15 @@ async function getNavigationTarget(activeTab, direction) {
   };
 }
 
-async function preserveCollapsedGroups(groups) {
-  for (const group of groups) {
-    const currentGroup = await chrome.tabGroups.get(group.id);
-    if (!currentGroup.collapsed) {
-      await chrome.tabGroups.update(group.id, { collapsed: true });
-    }
+async function restoreGroupCollapseStates(groups) {
+  const currentGroups = await Promise.all(
+    groups.map((group) => chrome.tabGroups.get(group.id))
+  );
+  const updates = planGroupCollapseStateUpdates(groups, currentGroups);
+  for (const update of updates) {
+    await chrome.tabGroups.update(update.groupId, {
+      collapsed: update.collapsed
+    });
   }
 }
 
@@ -1135,7 +1139,7 @@ async function cycleTab(direction) {
   }
 
   await chrome.tabs.update(target.tabId, { active: true });
-  await preserveCollapsedGroups(target.collapsedGroups);
+  await restoreGroupCollapseStates(target.collapsedGroups);
 }
 
 async function highlightAdjacentTab(direction) {
@@ -1164,7 +1168,7 @@ async function highlightAdjacentTab(direction) {
     [...highlightedIds],
     targetTab.id
   );
-  await preserveCollapsedGroups(target.collapsedGroups);
+  await restoreGroupCollapseStates(target.collapsedGroups);
 }
 
 async function highlightTabsAndActivate(windowId, tabIds, activeTabId) {
@@ -1604,7 +1608,7 @@ async function moveSelectedGroupBlocks(selectedIds, direction, windowId) {
       updatedTabs
     );
     if (group.collapsed && remainingGroupTabs.length > 0) {
-      await preserveCollapsedGroups([group]);
+      await restoreGroupCollapseStates([group]);
     }
 
     for (const tabId of tabIds) {
@@ -1758,7 +1762,7 @@ async function moveTabs(direction) {
   if (remainingSelectedTabs.length === 0) {
     const currentGroups = await chrome.tabGroups.query({ windowId });
     const currentGroupIds = new Set(currentGroups.map((group) => group.id));
-    await preserveCollapsedGroups(
+    await restoreGroupCollapseStates(
       collapsedGroups.filter((group) => currentGroupIds.has(group.id))
     );
     return;
@@ -1788,7 +1792,7 @@ async function moveTabs(direction) {
 
   const currentGroups = await chrome.tabGroups.query({ windowId });
   const currentGroupIds = new Set(currentGroups.map((group) => group.id));
-  await preserveCollapsedGroups(
+  await restoreGroupCollapseStates(
     collapsedGroups.filter((group) => currentGroupIds.has(group.id))
   );
 }
@@ -1933,7 +1937,7 @@ async function moveTabsToNewWindow() {
     tabsToHighlight.map((tab) => tab.id),
     selectedTabs.find((tab) => tab.active)?.id || selectedTabs[0].id
   );
-  await preserveCollapsedGroups(movedGroups);
+  await restoreGroupCollapseStates(movedGroups);
   await chrome.windows.update(newWindow.id, { focused: true });
 }
 
@@ -1970,7 +1974,7 @@ async function moveTabsBetweenWindows(direction) {
     tabsToHighlight.map((tab) => tab.id),
     selectedTabs.find((tab) => tab.active)?.id || selectedTabs[0].id
   );
-  await preserveCollapsedGroups(movedGroups);
+  await restoreGroupCollapseStates(movedGroups);
   await chrome.windows.update(targetWindow.id, { focused: true });
 }
 

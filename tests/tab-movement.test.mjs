@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   mergeActiveTabIntoSelection,
+  planGroupCollapseStateUpdates,
   planCollapsedGroupCrossings,
   planTabBlockMoves
 } from "../scripts/tab-movement.mjs";
@@ -31,6 +32,34 @@ test("does not duplicate the active tab when it is already highlighted", () => {
     mergeActiveTabIntoSelection([tab(4, 3, 10), activeTab], activeTab)
       .map(({ id }) => id),
     [4, 5]
+  );
+});
+
+test("restores moved groups to either expanded or collapsed state", () => {
+  const expectedGroups = [
+    { id: 10, collapsed: false },
+    { id: 20, collapsed: true },
+    { id: 30, collapsed: false }
+  ];
+  const currentGroups = [
+    { id: 10, collapsed: true },
+    { id: 20, collapsed: false },
+    { id: 30, collapsed: false }
+  ];
+
+  assert.deepEqual(
+    planGroupCollapseStateUpdates(expectedGroups, currentGroups),
+    [
+      { groupId: 10, collapsed: false },
+      { groupId: 20, collapsed: true }
+    ]
+  );
+});
+
+test("fails explicitly if a group disappears before its state is restored", () => {
+  assert.throws(
+    () => planGroupCollapseStateUpdates([{ id: 10, collapsed: false }], []),
+    /Tab group 10 no longer exists/
   );
 });
 
