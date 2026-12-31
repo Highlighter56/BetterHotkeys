@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  getWindowActionIconData,
+  getTabActionIconData,
   getWindowActionIconState,
   resolveWindowFocusTransition
 } from "../scripts/icon-focus.mjs";
@@ -12,11 +12,25 @@ test("only the focused Chrome window uses the focused icon state", () => {
   assert.equal(getWindowActionIconState(7, null), "unfocused");
 });
 
-test("selects cached image data for each window's focus state", () => {
+test("colors only the active tab in the focused window", () => {
   const iconData = { focused: { color: true }, unfocused: { gray: true } };
 
-  assert.equal(getWindowActionIconData(iconData, 7, 7), iconData.focused);
-  assert.equal(getWindowActionIconData(iconData, 8, 7), iconData.unfocused);
+  assert.equal(
+    getTabActionIconData(iconData, { active: true, windowId: 7 }, 7),
+    iconData.focused
+  );
+  assert.equal(
+    getTabActionIconData(iconData, { active: true, windowId: 8 }, 7),
+    iconData.unfocused
+  );
+  assert.equal(
+    getTabActionIconData(iconData, { active: true, windowId: 7 }, null),
+    iconData.unfocused
+  );
+  assert.equal(
+    getTabActionIconData(iconData, { active: false, windowId: 7 }, 7),
+    iconData.unfocused
+  );
 });
 
 test("focus gain animates when focus enters Chrome or switches windows", () => {

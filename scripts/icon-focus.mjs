@@ -2,12 +2,11 @@ export function getWindowActionIconState(windowId, focusedWindowId) {
   return windowId === focusedWindowId ? "focused" : "unfocused";
 }
 
-export function getWindowActionIconData(
-  iconData,
-  windowId,
-  focusedWindowId
-) {
-  return iconData[getWindowActionIconState(windowId, focusedWindowId)];
+export function getTabActionIconData(iconData, tab, focusedWindowId) {
+  const state = tab.active
+    ? getWindowActionIconState(tab.windowId, focusedWindowId)
+    : "unfocused";
+  return iconData[state];
 }
 
 export function resolveWindowFocusTransition(

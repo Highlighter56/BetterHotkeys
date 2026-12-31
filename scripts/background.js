@@ -9,7 +9,7 @@ import {
 } from "./tab-movement.mjs";
 import { createRotationAngles } from "./icon-animation.mjs";
 import {
-  getWindowActionIconData,
+  getTabActionIconData,
   resolveWindowFocusTransition
 } from "./icon-focus.mjs";
 
@@ -189,9 +189,8 @@ function queueActionIconForTab(tabId, iconOptions, shouldApply) {
 
 function queueActionIconSync() {
   return queueActionIconOperation(async () => {
-    const focusedWindowId = focusedChromeWindowId;
     const iconData = await getActionIconImageData();
-    const tabs = await chrome.tabs.query({});
+    const tabs = await chrome.tabs.query({ active: true });
     await Promise.all(tabs.map(async (tab) => {
       if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
         return;
@@ -201,10 +200,10 @@ function queueActionIconSync() {
         await setActionIconForTab(
           tab.id,
           {
-            imageData: getWindowActionIconData(
+            imageData: getTabActionIconData(
               iconData,
-              tab.windowId,
-              focusedWindowId
+              tab,
+              focusedChromeWindowId
             )
           }
         );
@@ -215,6 +214,31 @@ function queueActionIconSync() {
         );
       }
     }));
+  });
+}
+
+function queueActiveActionIconSync(windowId) {
+  return queueActionIconOperation(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
+    if (!tab || typeof tab.id !== "number" || typeof tab.windowId !== "number") {
+      return;
+    }
+
+    const iconData = await getActionIconImageData();
+    try {
+      await setActionIconForTab(tab.id, {
+        imageData: getTabActionIconData(
+          iconData,
+          tab,
+          focusedChromeWindowId
+        )
+      });
+    } catch (error) {
+      console.error(
+        `Better Hotkeys failed to update the active tab icon in window ${windowId}`,
+        error
+      );
+    }
   });
 }
 
@@ -275,9 +299,9 @@ async function animateFocusedWindow(windowId) {
           await setActionIconForTab(
             tabId,
             {
-              imageData: getWindowActionIconData(
+              imageData: getTabActionIconData(
                 iconData,
-                tab.windowId,
+                tab,
                 focusedChromeWindowId
               )
             }
@@ -338,23 +362,32 @@ function queueFocusAnimation(windowId) {
 
 chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   if (
-    windowId !== focusAnimationWindowId ||
-    focusAnimationFrame === null
+    windowId === focusAnimationWindowId &&
+    focusAnimationFrame !== null
   ) {
+    focusAnimationAffectedTabIds.add(tabId);
+    const frame = focusAnimationFrame;
+    try {
+      await queueActionIconForTab(
+        tabId,
+        { imageData: frame },
+        () => focusedChromeWindowId === windowId
+      );
+    } catch (error) {
+      console.error(
+        `Better Hotkeys failed to animate tab ${tabId} in focused window ${windowId}`,
+        error
+      );
+    }
     return;
   }
 
-  focusAnimationAffectedTabIds.add(tabId);
-  const frame = focusAnimationFrame;
   try {
-    await queueActionIconForTab(
-      tabId,
-      { imageData: frame },
-      () => focusedChromeWindowId === windowId
-    );
+    await ensureWindowQueueReady();
+    await queueActiveActionIconSync(windowId);
   } catch (error) {
     console.error(
-      `Better Hotkeys failed to animate tab ${tabId} in focused window ${windowId}`,
+      `Better Hotkeys failed to sync the active tab icon in window ${windowId}`,
       error
     );
   }
@@ -367,14 +400,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 
   try {
     await ensureWindowQueueReady();
-    const iconData = await getActionIconImageData();
-    await queueActionIconForTab(tab.id, {
-      imageData: getWindowActionIconData(
-        iconData,
-        tab.windowId,
-        focusedChromeWindowId
-      )
-    });
+    await queueActiveActionIconSync(tab.windowId);
   } catch (error) {
     console.error(
       `Better Hotkeys failed to set the toolbar icon for new tab ${tab.id}`,
@@ -390,14 +416,7 @@ chrome.tabs.onAttached.addListener(async (tabId, attachInfo) => {
 
   try {
     await ensureWindowQueueReady();
-    const iconData = await getActionIconImageData();
-    await queueActionIconForTab(tabId, {
-      imageData: getWindowActionIconData(
-        iconData,
-        attachInfo.windowId,
-        focusedChromeWindowId
-      )
-    });
+    await queueActiveActionIconSync(attachInfo.windowId);
   } catch (error) {
     console.error(
       `Better Hotkeys failed to update the toolbar icon for moved tab ${tabId}`,
