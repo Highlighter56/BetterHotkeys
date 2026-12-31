@@ -11,7 +11,7 @@ git clone https://github.com/Highlighter56/BetterHotkeys.git
 ```
 Next:
 
-1. Open `chrome://extensions`.
+1. Open `chrome://extensions`.b
 2. Enable **Developer mode** (Top Right).
 3. Select **Load unpacked** (Top Left).
 4. Choose this repository folder.
@@ -38,7 +38,7 @@ To see my recommended keybinds, open **Display Popup**, then enable **Display Re
 | Command | Description |
 | --- | --- |
 | Display Popup | Displays a pop up menu in chrome that shows the currently set commands, links to `chrome://extentions/shortcuts`, and displays some minor settings |
-| Focus Chrome | Make sure to **Set Scope to Global**, otherwise this command will not work as intended<br> If chrome is opened, will bring it into focus. If multiple chrome tabs are open, it will cycle through |
+| Focus Chrome | Make sure to **Set Scope to Global**, otherwise this command will not work as intended<br> If chrome is opened, will bring it into focus. If multiple chrome tabs are open, it will cycle through. If you enable show temporary tab, then a temporary tab will flash on the newly focused window |
 | Duplicate | Duplicates the activate tab(s) |
 | Move Tab(s) to New Window | Moves the activate tab(s) to a new chrome window |
 | Pin/Unpin | Toggles whether a tab is Pinned or Unpinned |
@@ -58,7 +58,7 @@ To see my recommended keybinds, open **Display Popup**, then enable **Display Re
 | Configure in Chrome | When clicked, will open the web page Chrome Extention Shortcuts (where you set keybinds for the extention) |
 | Show Menu on Group | When Enabled, displays a menu allowing you to set the name and color of the newly created Groups |
 | Confirm Before Ungroup | When Enabled, asks the user to confirm before Ungrouping a set of tabs |
-| Display Recommended Commands | When Enabled, will display my recomended keybinds for each command in the pop up menu |
+| Show Temporary Tab | If enabled, a temporary tab will open in the newly focused window to indicate which window just received focus. You can adjust how long the tab stays open using the slider. If disabled, minimal visual indication will be displayed when Focus Chrome is triggered. |
 
 ## Modifying the extension
 

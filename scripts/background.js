@@ -7,11 +7,12 @@ import {
   planCollapsedGroupCrossings,
   planTabBlockMoves
 } from "./tab-movement.mjs";
-import { createRotationAngles } from "./icon-animation.mjs";
 import {
-  getTabActionIconData,
-  resolveWindowFocusTransition
-} from "./icon-focus.mjs";
+  getFocusFlashDisposition,
+  isSafeFocusFlashTab,
+  shouldMarkFocusFlashUserOwned
+} from "./focus-flash.mjs";
+import { resolveWindowFocusTransition } from "./window-focus.mjs";
 
 /**
  * Better Hotkeys - Background Service Worker
@@ -25,43 +26,28 @@ const DEFAULT_QUERY = {
 
 const WINDOW_FOCUS_DEBOUNCE_MS = 75;
 const NO_GROUP_ID = -1;
-const ACTION_ICON_PATHS = {
-  16: "icons/icon-16.png",
-  32: "icons/icon-32.png",
-  48: "icons/icon-48.png",
-  128: "icons/icon-128.png"
-};
-const INACTIVE_ACTION_ICON_PATHS = {
-  16: "icons/icon-16-gray.png",
-  32: "icons/icon-32-gray.png",
-  48: "icons/icon-48-gray.png",
-  128: "icons/icon-128-gray.png"
-};
-const ACTION_ICON_SIZES = [16, 32, 48, 128];
 const ACTION_POPUP_TOGGLE_MESSAGE = "better-hotkeys.toggle-action-popup";
-// Adjust these three values to tune the focus icon animation.
-const ICON_ROTATION_COUNT = 1;
-const ICON_ROTATION_STEP_DEGREES = 45;
-const ICON_ROTATION_STEP_DELAY_MS = 70;
+const FOCUS_FLASH_RECORDS_KEY = "focusFlashTabs";
+const FOCUS_FLASH_PAGE = "pages/focus-flash.html";
+const FOCUS_FLASH_MESSAGE = Object.freeze({
+  ready: "better-hotkeys.focus-flash-ready",
+  expired: "better-hotkeys.focus-flash-expired",
+  reset: "better-hotkeys.focus-flash-reset"
+});
 
 let chromeWindowQueue = [];
 let chromeHasFocus = false;
 let focusedChromeWindowId = null;
 let isProgrammaticFocus = false;
+let programmaticFocusWindowId = null;
 let focusLossTimer = null;
-let focusLossPending = false;
 let focusChangeGeneration = 0;
 let programmaticFocusTimer = null;
 let windowQueueReady;
-let actionIconOperationQueue = Promise.resolve();
-let iconFramesPromise = null;
-let actionIconImageDataPromise = null;
-let focusAnimationPromise = null;
-let focusAnimationWindowId = null;
-let focusAnimationFrame = null;
-let focusAnimationAffectedTabIds = new Set();
-let hasPendingFocusAnimation = false;
-let pendingFocusAnimationWindowId = null;
+let focusFlashOperationQueue = Promise.resolve();
+const trackedFocusFlashTabIds = new Set();
+const readyFocusFlashTabIds = new Set();
+const userOwnedFocusFlashTabIds = new Set();
 
 /* =================================v=========================
  * UTILITY HELPERS
@@ -75,354 +61,479 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function createFocusIconFrames() {
-  const response = await fetch(chrome.runtime.getURL(ACTION_ICON_PATHS[128]));
-  if (!response.ok) {
-    throw new Error(`Unable to load the Better Hotkeys icon (${response.status}).`);
-  }
-
-  const source = await createImageBitmap(await response.blob());
-  const frames = [];
-  const rotationAngles = createRotationAngles(
-    ICON_ROTATION_COUNT,
-    ICON_ROTATION_STEP_DEGREES
-  );
-  for (const angle of rotationAngles) {
-    const imageData = {};
-    for (const size of ACTION_ICON_SIZES) {
-      const canvas = new OffscreenCanvas(size, size);
-      const context = canvas.getContext("2d");
-      if (!context) {
-        throw new Error("Unable to create an icon animation canvas.");
-      }
-
-      context.translate(size / 2, size / 2);
-      context.rotate((angle * Math.PI) / 180);
-      context.drawImage(source, -size / 2, -size / 2, size, size);
-      imageData[size] = context.getImageData(0, 0, size, size);
-    }
-    frames.push(imageData);
-  }
-
-  source.close();
-  return frames;
-}
-
-function getFocusIconFrames() {
-  if (!iconFramesPromise) {
-    iconFramesPromise = createFocusIconFrames().catch((error) => {
-      iconFramesPromise = null;
-      throw error;
-    });
-  }
-  return iconFramesPromise;
-}
-
-async function loadActionIconImageData(iconPaths) {
-  const imageData = {};
-  for (const [size, path] of Object.entries(iconPaths)) {
-    const response = await fetch(chrome.runtime.getURL(path));
-    if (!response.ok) {
-      throw new Error(`Unable to load icon ${path} (${response.status}).`);
-    }
-
-    const bitmap = await createImageBitmap(await response.blob());
-    try {
-      const dimension = Number(size);
-      const canvas = new OffscreenCanvas(dimension, dimension);
-      const context = canvas.getContext("2d");
-      if (!context) {
-        throw new Error(`Unable to create an icon canvas for ${path}.`);
-      }
-
-      context.drawImage(bitmap, 0, 0, dimension, dimension);
-      imageData[size] = context.getImageData(0, 0, dimension, dimension);
-    } finally {
-      bitmap.close();
-    }
-  }
-
-  return imageData;
-}
-
-function getActionIconImageData() {
-  if (!actionIconImageDataPromise) {
-    actionIconImageDataPromise = Promise.all([
-      loadActionIconImageData(ACTION_ICON_PATHS),
-      loadActionIconImageData(INACTIVE_ACTION_ICON_PATHS)
-    ]).then(([focused, unfocused]) => ({ focused, unfocused })).catch((error) => {
-      actionIconImageDataPromise = null;
-      throw error;
-    });
-  }
-  return actionIconImageDataPromise;
-}
-
-async function setActionIconForTab(tabId, iconOptions, shouldApply = () => true) {
-  try {
-    if (!shouldApply()) {
-      return false;
-    }
-    await chrome.action.setIcon({ ...iconOptions, tabId });
-    return true;
-  } catch (error) {
-    try {
-      await chrome.tabs.get(tabId);
-    } catch {
-      return false;
-    }
-    throw error;
-  }
-}
-
-function queueActionIconOperation(operation) {
-  const operationPromise = actionIconOperationQueue.then(operation);
-  actionIconOperationQueue = operationPromise.catch(() => {});
+function queueFocusFlashOperation(operation) {
+  const operationPromise = focusFlashOperationQueue.then(operation);
+  focusFlashOperationQueue = operationPromise.catch((error) => {
+    console.error("Better Hotkeys focus flash operation failed", error);
+  });
   return operationPromise;
 }
 
-function queueActionIconForTab(tabId, iconOptions, shouldApply) {
-  return queueActionIconOperation(() =>
-    setActionIconForTab(tabId, iconOptions, shouldApply)
-  );
+async function getFocusFlashRecords() {
+  const stored = await chrome.storage.session.get(FOCUS_FLASH_RECORDS_KEY);
+  const records = stored[FOCUS_FLASH_RECORDS_KEY];
+  return records && typeof records === "object" && !Array.isArray(records)
+    ? { ...records }
+    : {};
 }
 
-function queueActionIconSync() {
-  return queueActionIconOperation(async () => {
-    const iconData = await getActionIconImageData();
-    const tabs = await chrome.tabs.query({ active: true });
-    await Promise.all(tabs.map(async (tab) => {
-      if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
-        return;
-      }
-
-      try {
-        await setActionIconForTab(
-          tab.id,
-          {
-            imageData: getTabActionIconData(
-              iconData,
-              tab,
-              focusedChromeWindowId
-            )
-          }
-        );
-      } catch (error) {
-        console.error(
-          `Better Hotkeys failed to update the toolbar icon for tab ${tab.id}`,
-          error
-        );
-      }
-    }));
+async function saveFocusFlashRecords(records) {
+  await chrome.storage.session.set({
+    [FOCUS_FLASH_RECORDS_KEY]: records
   });
 }
 
-function queueActiveActionIconSync(windowId) {
-  return queueActionIconOperation(async () => {
-    const [tab] = await chrome.tabs.query({ active: true, windowId });
-    if (!tab || typeof tab.id !== "number" || typeof tab.windowId !== "number") {
+function getFocusFlashPageUrl(windowId, token) {
+  const url = new URL(chrome.runtime.getURL(FOCUS_FLASH_PAGE));
+  url.searchParams.set("windowId", String(windowId));
+  url.searchParams.set("token", token);
+  return url.href;
+}
+
+async function findTabById(tabId) {
+  const tabs = await chrome.tabs.query({});
+  return tabs.find((tab) => tab.id === tabId) || null;
+}
+
+function removeFocusFlashRecord(records, windowId, token) {
+  const key = String(windowId);
+  const record = records[key];
+  if (record?.token === token) {
+    delete records[key];
+    if (Number.isInteger(record.tabId)) {
+      trackedFocusFlashTabIds.delete(record.tabId);
+      readyFocusFlashTabIds.delete(record.tabId);
+    }
+    return true;
+  }
+  return false;
+}
+
+async function closeFocusFlashTabIfSafe(record) {
+  if (
+    !Number.isInteger(record.tabId) ||
+    record.userOwned ||
+    userOwnedFocusFlashTabIds.has(record.tabId)
+  ) {
+    return "preserved";
+  }
+
+  const tab = await findTabById(record.tabId);
+  if (!tab) {
+    return "missing";
+  }
+  if (!isSafeFocusFlashTab(tab, record)) {
+    return "preserved";
+  }
+  if (userOwnedFocusFlashTabIds.has(record.tabId)) {
+    return "preserved";
+  }
+
+  try {
+    await chrome.tabs.remove(record.tabId);
+  } catch (error) {
+    if (await findTabById(record.tabId)) {
+      throw error;
+    }
+  }
+
+  userOwnedFocusFlashTabIds.delete(record.tabId);
+  return "closed";
+}
+
+async function retireFocusFlashRecord(records, windowId, record) {
+  const outcome = await closeFocusFlashTabIfSafe(record);
+  if (outcome === "preserved" && Number.isInteger(record.tabId)) {
+    userOwnedFocusFlashTabIds.add(record.tabId);
+  }
+  removeFocusFlashRecord(records, windowId, record.token);
+  await saveFocusFlashRecords(records);
+  return outcome;
+}
+
+async function notifyFocusFlashTab(record) {
+  try {
+    await chrome.runtime.sendMessage({
+      type: FOCUS_FLASH_MESSAGE.reset,
+      token: record.token,
+      generation: record.generation,
+      durationSeconds: record.durationSeconds
+    });
+  } catch (error) {
+    console.warn(
+      `Better Hotkeys could not reset the focus flash timer in window ${record.windowId}`,
+      error
+    );
+  }
+}
+
+async function createFocusFlashTab(windowId, settings, records) {
+  const token = crypto.randomUUID();
+  const record = {
+    windowId,
+    tabId: null,
+    token,
+    durationSeconds: settings.focusFlashDurationSeconds,
+    generation: 1,
+    ready: false,
+    userOwned: false
+  };
+  const key = String(windowId);
+  records[key] = record;
+  await saveFocusFlashRecords(records);
+
+  let tab;
+  try {
+    tab = await chrome.tabs.create({
+      active: true,
+      windowId,
+      url: getFocusFlashPageUrl(windowId, token)
+    });
+  } catch (error) {
+    removeFocusFlashRecord(records, windowId, token);
+    await saveFocusFlashRecords(records);
+    throw error;
+  }
+
+  if (typeof tab.id !== "number") {
+    removeFocusFlashRecord(records, windowId, token);
+    await saveFocusFlashRecords(records);
+    throw new Error("Chrome did not return an ID for the temporary focus tab.");
+  }
+
+  record.tabId = tab.id;
+  trackedFocusFlashTabIds.add(tab.id);
+  if (
+    tab.windowId !== windowId ||
+    tab.groupId !== -1 ||
+    userOwnedFocusFlashTabIds.has(tab.id)
+  ) {
+    record.userOwned = true;
+    userOwnedFocusFlashTabIds.add(tab.id);
+  }
+  await saveFocusFlashRecords(records);
+}
+
+async function focusFlashForWindow(windowId) {
+  const settings = await getSettings();
+  const records = await getFocusFlashRecords();
+  const key = String(windowId);
+  const record = records[key];
+  const tab = Number.isInteger(record?.tabId)
+    ? await findTabById(record.tabId)
+    : null;
+
+  if (record && userOwnedFocusFlashTabIds.has(record.tabId)) {
+    record.userOwned = true;
+  }
+
+  const disposition = getFocusFlashDisposition({
+    enabled: settings.focusFlashEnabled,
+    durationSeconds: settings.focusFlashDurationSeconds,
+    record,
+    tab
+  });
+
+  if (disposition === "disabled") {
+    if (record) {
+      await retireFocusFlashRecord(records, windowId, record);
+    }
+    return;
+  }
+
+  if (disposition === "reuse") {
+    try {
+      await chrome.tabs.update(record.tabId, { active: true });
+    } catch (error) {
+      if (await findTabById(record.tabId)) {
+        throw error;
+      }
+      removeFocusFlashRecord(records, windowId, record.token);
+      await saveFocusFlashRecords(records);
+      await createFocusFlashTab(windowId, settings, records);
       return;
     }
 
-    const iconData = await getActionIconImageData();
-    try {
-      await setActionIconForTab(tab.id, {
-        imageData: getTabActionIconData(
-          iconData,
-          tab,
-          focusedChromeWindowId
-        )
-      });
-    } catch (error) {
-      console.error(
-        `Better Hotkeys failed to update the active tab icon in window ${windowId}`,
-        error
-      );
+    record.generation += 1;
+    record.durationSeconds = settings.focusFlashDurationSeconds;
+    await saveFocusFlashRecords(records);
+    if (record.ready) {
+      await notifyFocusFlashTab(record);
     }
-  });
+    return;
+  }
+
+  if (record) {
+    await retireFocusFlashRecord(records, windowId, record);
+  }
+  await createFocusFlashTab(windowId, settings, records);
 }
 
-async function animateFocusedWindow(windowId) {
-  if (focusedChromeWindowId !== windowId) {
-    return;
-  }
-
-  const [activeTab] = await chrome.tabs.query({ active: true, windowId });
-  if (!activeTab || typeof activeTab.id !== "number") {
-    return;
-  }
-
-  const frames = await getFocusIconFrames();
-  if (focusedChromeWindowId !== windowId) {
-    return;
-  }
-
-  focusAnimationWindowId = windowId;
-  focusAnimationFrame = null;
-  focusAnimationAffectedTabIds = new Set();
-
-  try {
-    for (const frame of frames) {
-      if (focusedChromeWindowId !== windowId) {
-        break;
-      }
-
-      const [currentTab] = await chrome.tabs.query({
-        active: true,
-        windowId
-      });
-      if (
-        focusedChromeWindowId !== windowId ||
-        !currentTab ||
-        typeof currentTab.id !== "number"
-      ) {
-        break;
-      }
-
-      focusAnimationFrame = frame;
-      focusAnimationAffectedTabIds.add(currentTab.id);
-      await queueActionIconForTab(
-        currentTab.id,
-        { imageData: frame },
-        () => focusedChromeWindowId === windowId
-      );
-      await delay(ICON_ROTATION_STEP_DELAY_MS);
-    }
-  } finally {
-    focusAnimationWindowId = null;
-    focusAnimationFrame = null;
-    for (const tabId of focusAnimationAffectedTabIds) {
-      try {
-        await queueActionIconOperation(async () => {
-          const iconData = await getActionIconImageData();
-          const tab = await chrome.tabs.get(tabId);
-          await setActionIconForTab(
-            tabId,
-            {
-              imageData: getTabActionIconData(
-                iconData,
-                tab,
-                focusedChromeWindowId
-              )
-            }
-          );
-        });
-      } catch (error) {
-        console.error(
-          `Better Hotkeys failed to restore the icon for tab ${tabId}`,
-          error
-        );
-      }
-    }
-    focusAnimationAffectedTabIds = new Set();
-  }
-}
-
-async function runFocusAnimationQueue(windowId) {
-  let nextWindowId = windowId;
-  while (nextWindowId !== null) {
-    try {
-      await animateFocusedWindow(nextWindowId);
-    } catch (error) {
-      console.error(
-        `Better Hotkeys failed to animate focused window ${nextWindowId}`,
-        error
-      );
-    }
-
-    nextWindowId = hasPendingFocusAnimation
-      ? pendingFocusAnimationWindowId
-      : null;
-    hasPendingFocusAnimation = false;
-    pendingFocusAnimationWindowId = null;
-  }
-}
-
-function queueFocusAnimation(windowId) {
-  const nextWindowId = windowId === chrome.windows.WINDOW_ID_NONE
-    ? null
-    : windowId;
-
-  if (focusAnimationPromise) {
-    hasPendingFocusAnimation = true;
-    pendingFocusAnimationWindowId = nextWindowId;
-    return;
-  }
-
-  if (nextWindowId === null) {
-    return;
-  }
-
-  focusAnimationPromise = runFocusAnimationQueue(nextWindowId).finally(() => {
-    focusAnimationPromise = null;
-    hasPendingFocusAnimation = false;
-    pendingFocusAnimationWindowId = null;
-  });
-}
-
-chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+function getFocusFlashRecordForMessage(records, message, sender) {
   if (
-    windowId === focusAnimationWindowId &&
-    focusAnimationFrame !== null
+    !Number.isInteger(message.windowId) ||
+    typeof message.token !== "string" ||
+    sender.id !== chrome.runtime.id ||
+    typeof sender.url !== "string" ||
+    !sender.tab ||
+    !Number.isInteger(sender.tab.id)
   ) {
-    focusAnimationAffectedTabIds.add(tabId);
-    const frame = focusAnimationFrame;
+    return null;
+  }
+
+  const record = records[String(message.windowId)];
+  if (
+    !record ||
+    record.token !== message.token ||
+    sender.url !== getFocusFlashPageUrl(record.windowId, record.token) ||
+    (Number.isInteger(record.tabId) && sender.tab.id !== record.tabId)
+  ) {
+    return null;
+  }
+
+  return record;
+}
+
+async function handleFocusFlashReady(message, sender) {
+  const records = await getFocusFlashRecords();
+  const record = getFocusFlashRecordForMessage(records, message, sender);
+  if (!record) {
+    return { action: "leave" };
+  }
+  record.tabId = sender.tab.id;
+  trackedFocusFlashTabIds.add(record.tabId);
+  if (
+    sender.tab.windowId !== record.windowId ||
+    sender.tab.groupId !== -1 ||
+    record.userOwned ||
+    userOwnedFocusFlashTabIds.has(record.tabId)
+  ) {
+    record.userOwned = true;
+    userOwnedFocusFlashTabIds.add(record.tabId);
+    removeFocusFlashRecord(records, record.windowId, record.token);
+    await saveFocusFlashRecords(records);
+    return { action: "leave" };
+  }
+
+  const settings = await getSettings();
+  if (!settings.focusFlashEnabled || settings.focusFlashDurationSeconds === 0) {
+    await retireFocusFlashRecord(records, record.windowId, record);
+    return { action: "closed" };
+  }
+
+  record.ready = true;
+  readyFocusFlashTabIds.add(record.tabId);
+  record.durationSeconds = settings.focusFlashDurationSeconds;
+  await saveFocusFlashRecords(records);
+  return {
+    action: "start",
+    durationSeconds: record.durationSeconds,
+    generation: record.generation
+  };
+}
+
+async function handleFocusFlashExpired(message, sender) {
+  const records = await getFocusFlashRecords();
+  const record = getFocusFlashRecordForMessage(records, message, sender);
+  if (!record || record.tabId !== sender.tab.id) {
+    return { action: "leave" };
+  }
+
+  if (
+    sender.tab.windowId !== record.windowId ||
+    sender.tab.groupId !== -1 ||
+    record.userOwned ||
+    userOwnedFocusFlashTabIds.has(record.tabId)
+  ) {
+    record.userOwned = true;
+    userOwnedFocusFlashTabIds.add(record.tabId);
+    removeFocusFlashRecord(records, record.windowId, record.token);
+    await saveFocusFlashRecords(records);
+    return { action: "leave" };
+  }
+
+  if (message.generation !== record.generation) {
+    return {
+      action: "reset",
+      durationSeconds: record.durationSeconds,
+      generation: record.generation
+    };
+  }
+
+  const settings = await getSettings();
+  if (!settings.focusFlashEnabled || settings.focusFlashDurationSeconds === 0) {
+    await retireFocusFlashRecord(records, record.windowId, record);
+    return { action: "closed" };
+  }
+
+  const tab = await findTabById(record.tabId);
+  if (!tab) {
+    removeFocusFlashRecord(records, record.windowId, record.token);
+    await saveFocusFlashRecords(records);
+    return { action: "closed" };
+  }
+  if (!isSafeFocusFlashTab(tab, record)) {
+    record.userOwned = true;
+    userOwnedFocusFlashTabIds.add(record.tabId);
+    removeFocusFlashRecord(records, record.windowId, record.token);
+    await saveFocusFlashRecords(records);
+    return { action: "leave" };
+  }
+  if (userOwnedFocusFlashTabIds.has(record.tabId)) {
+    removeFocusFlashRecord(records, record.windowId, record.token);
+    await saveFocusFlashRecords(records);
+    return { action: "leave" };
+  }
+
+  await retireFocusFlashRecord(records, record.windowId, record);
+  return { action: "closed" };
+}
+
+function handleFocusFlashMessage(message, sender) {
+  if (message.type === FOCUS_FLASH_MESSAGE.ready) {
+    return handleFocusFlashReady(message, sender);
+  }
+  if (message.type === FOCUS_FLASH_MESSAGE.expired) {
+    return handleFocusFlashExpired(message, sender);
+  }
+  return Promise.resolve({ action: "leave" });
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (
+    message?.type !== FOCUS_FLASH_MESSAGE.ready &&
+    message?.type !== FOCUS_FLASH_MESSAGE.expired
+  ) {
+    return false;
+  }
+
+  (async () => {
     try {
-      await queueActionIconForTab(
-        tabId,
-        { imageData: frame },
-        () => focusedChromeWindowId === windowId
-      );
+      sendResponse(await queueFocusFlashOperation(() =>
+        handleFocusFlashMessage(message, sender)
+      ));
     } catch (error) {
-      console.error(
-        `Better Hotkeys failed to animate tab ${tabId} in focused window ${windowId}`,
-        error
-      );
+      console.error("Better Hotkeys failed to process a focus flash message", error);
+      sendResponse({ action: "error" });
     }
+  })();
+  return true;
+});
+
+async function persistFocusFlashTabUserOwned(tabId, changeInfo) {
+  const records = await getFocusFlashRecords();
+  const record = Object.values(records).find((candidate) =>
+    candidate.tabId === tabId
+  );
+  if (
+    !record ||
+    (changeInfo &&
+      !shouldMarkFocusFlashUserOwned(changeInfo, record.ready))
+  ) {
     return;
   }
 
-  try {
-    await ensureWindowQueueReady();
-    await queueActiveActionIconSync(windowId);
-  } catch (error) {
-    console.error(
-      `Better Hotkeys failed to sync the active tab icon in window ${windowId}`,
-      error
-    );
+  trackedFocusFlashTabIds.add(tabId);
+  userOwnedFocusFlashTabIds.add(tabId);
+  readyFocusFlashTabIds.delete(tabId);
+  if (record.userOwned) {
+    return;
+  }
+  record.userOwned = true;
+  record.generation += 1;
+  await saveFocusFlashRecords(records);
+}
+
+function markFocusFlashTabUserOwned(tabId, changeInfo) {
+  if (typeof tabId !== "number") {
+    return;
+  }
+
+  if (trackedFocusFlashTabIds.has(tabId)) {
+    if (
+      changeInfo &&
+      !shouldMarkFocusFlashUserOwned(
+        changeInfo,
+        readyFocusFlashTabIds.has(tabId)
+      )
+    ) {
+      return;
+    }
+    userOwnedFocusFlashTabIds.add(tabId);
+    readyFocusFlashTabIds.delete(tabId);
+  }
+
+  queueFocusFlashOperation(() =>
+    persistFocusFlashTabUserOwned(tabId, changeInfo)
+  ).catch((error) => {
+    console.error(`Better Hotkeys failed to preserve moved focus tab ${tabId}`, error);
+  });
+}
+
+chrome.tabs.onDetached.addListener((tabId) => {
+  markFocusFlashTabUserOwned(tabId);
+});
+
+chrome.tabs.onMoved.addListener((tabId) => {
+  markFocusFlashTabUserOwned(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (
+    changeInfo.groupId !== undefined ||
+    changeInfo.status === "loading"
+  ) {
+    markFocusFlashTabUserOwned(tabId, changeInfo);
   }
 });
 
-chrome.tabs.onCreated.addListener(async (tab) => {
-  if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
-    return;
-  }
-
-  try {
-    await ensureWindowQueueReady();
-    await queueActiveActionIconSync(tab.windowId);
-  } catch (error) {
-    console.error(
-      `Better Hotkeys failed to set the toolbar icon for new tab ${tab.id}`,
-      error
-    );
-  }
+chrome.tabs.onRemoved.addListener((tabId) => {
+  trackedFocusFlashTabIds.delete(tabId);
+  readyFocusFlashTabIds.delete(tabId);
+  userOwnedFocusFlashTabIds.delete(tabId);
+  queueFocusFlashOperation(async () => {
+    const records = await getFocusFlashRecords();
+    let changed = false;
+    for (const [windowId, record] of Object.entries(records)) {
+      if (record.tabId === tabId) {
+        delete records[windowId];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveFocusFlashRecords(records);
+    }
+  }).catch((error) => {
+    console.error(`Better Hotkeys failed to forget closed focus tab ${tabId}`, error);
+  });
 });
 
-chrome.tabs.onAttached.addListener(async (tabId, attachInfo) => {
-  if (typeof attachInfo.windowId !== "number") {
+async function closeAllFocusFlashTabs() {
+  const records = await getFocusFlashRecords();
+  for (const [windowId, record] of Object.entries(records)) {
+    const outcome = await closeFocusFlashTabIfSafe(record);
+    if (outcome === "preserved" && Number.isInteger(record.tabId)) {
+      userOwnedFocusFlashTabIds.add(record.tabId);
+    }
+    removeFocusFlashRecord(records, Number(windowId), record.token);
+  }
+  await saveFocusFlashRecords(records);
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (
+    areaName !== "local" ||
+    (
+      changes.focusFlashEnabled?.newValue !== false &&
+      changes.focusFlashDurationSeconds?.newValue !== 0
+    )
+  ) {
     return;
   }
 
-  try {
-    await ensureWindowQueueReady();
-    await queueActiveActionIconSync(attachInfo.windowId);
-  } catch (error) {
-    console.error(
-      `Better Hotkeys failed to update the toolbar icon for moved tab ${tabId}`,
-      error
-    );
-  }
+  queueFocusFlashOperation(closeAllFocusFlashTabs).catch((error) => {
+    console.error("Better Hotkeys failed to close temporary focus tabs", error);
+  });
 });
 
 function addWindowToQueue(windowId, toFront = true) {
@@ -435,7 +546,26 @@ function addWindowToQueue(windowId, toFront = true) {
 }
 
 async function initializeWindowQueue() {
-  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const [windows, records] = await Promise.all([
+    chrome.windows.getAll({ windowTypes: ["normal"] }),
+    getFocusFlashRecords()
+  ]);
+  trackedFocusFlashTabIds.clear();
+  readyFocusFlashTabIds.clear();
+  userOwnedFocusFlashTabIds.clear();
+  for (const record of Object.values(records)) {
+    if (!Number.isInteger(record.tabId)) {
+      continue;
+    }
+    trackedFocusFlashTabIds.add(record.tabId);
+    if (record.ready) {
+      readyFocusFlashTabIds.add(record.tabId);
+    }
+    if (record.userOwned) {
+      userOwnedFocusFlashTabIds.add(record.tabId);
+    }
+  }
+
   const focusedWindow = windows.find((window) => window.focused);
   const remainingWindows = windows
     .filter((window) => window.id !== focusedWindow?.id)
@@ -447,7 +577,6 @@ async function initializeWindowQueue() {
   ];
   chromeHasFocus = Boolean(focusedWindow);
   focusedChromeWindowId = focusedWindow?.id ?? null;
-  await queueActionIconSync();
 }
 
 function ensureWindowQueueReady() {
@@ -479,25 +608,28 @@ async function pruneWindowQueue() {
 
 function clearProgrammaticFocusGuard() {
   isProgrammaticFocus = false;
+  programmaticFocusWindowId = null;
   if (programmaticFocusTimer !== null) {
     clearTimeout(programmaticFocusTimer);
     programmaticFocusTimer = null;
   }
 }
 
-function setProgrammaticFocusGuard() {
+function setProgrammaticFocusGuard(windowId) {
   isProgrammaticFocus = true;
+  programmaticFocusWindowId = windowId;
   if (programmaticFocusTimer !== null) {
     clearTimeout(programmaticFocusTimer);
   }
   programmaticFocusTimer = setTimeout(() => {
     programmaticFocusTimer = null;
     isProgrammaticFocus = false;
+    programmaticFocusWindowId = null;
   }, WINDOW_FOCUS_DEBOUNCE_MS * 4);
 }
 
 async function focusQueuedWindow(windowId) {
-  setProgrammaticFocusGuard();
+  setProgrammaticFocusGuard(windowId);
   try {
     const window = await chrome.windows.get(windowId);
     const updateInfo = { focused: true };
@@ -567,7 +699,6 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
   }
 
   if (windowId === chrome.windows.WINDOW_ID_NONE) {
-    focusLossPending = true;
     focusLossTimer = setTimeout(async () => {
       focusLossTimer = null;
       try {
@@ -583,18 +714,13 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
         );
         focusedChromeWindowId = transition.focusedWindowId;
         chromeHasFocus = actionPopupOpen;
-        focusLossPending = false;
         if (actionPopupOpen) {
           return;
         }
-
-        await queueActionIconSync();
       } catch (error) {
-        focusLossPending = false;
-        console.error("Better Hotkeys failed to update icons after focus loss", error);
+        console.error("Better Hotkeys failed to inspect focus after focus loss", error);
       }
     }, WINDOW_FOCUS_DEBOUNCE_MS);
-    queueFocusAnimation(chrome.windows.WINDOW_ID_NONE);
     return;
   }
 
@@ -621,23 +747,28 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
     const transition = resolveWindowFocusTransition(
       focusedChromeWindowId,
       window.type === "normal" ? window.id : null,
-      { actionPopupOpen, focusLossPending }
+      { actionPopupOpen }
     );
     focusedChromeWindowId = transition.focusedWindowId;
-    focusLossPending = false;
     chromeHasFocus = true;
     if (actionPopupOpen) {
       return;
     }
 
-    await queueActionIconSync();
-
     if (window.type === "normal") {
-      if (transition.shouldAnimate) {
-        queueFocusAnimation(windowId);
-      }
       if (isProgrammaticFocus) {
+        const shouldFlash = programmaticFocusWindowId === windowId;
         clearProgrammaticFocusGuard();
+        if (shouldFlash) {
+          queueFocusFlashOperation(() => focusFlashForWindow(windowId)).catch(
+            (error) => {
+              console.error(
+                `Better Hotkeys failed to display the focus tab in window ${windowId}`,
+                error
+              );
+            }
+          );
+        }
         return;
       }
       addWindowToQueue(windowId);

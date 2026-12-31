@@ -27,7 +27,42 @@
 					<strong>Confirm Before Ungroup</strong>
 					<input id="confirm-ungroup" type="checkbox">
 				</label>
-				<p id="settings-status" role="status" aria-live="polite"></p>
+			</section>
+
+			<section class="settings-section" aria-labelledby="focus-flash-heading">
+				<h2 id="focus-flash-heading">Focused Window Indicator</h2>
+				<fieldset class="focus-flash-controls">
+					<legend class="visually-hidden">Temporary focus tab</legend>
+					<label class="focus-flash-toggle" for="focus-flash-enabled">
+						<input
+							id="focus-flash-enabled"
+							name="focusFlashEnabled"
+							type="checkbox"
+							role="switch"
+						>
+						<span>Show Temporary Tab</span>
+					</label>
+					<div id="focus-flash-duration-control" class="focus-flash-duration">
+						<div class="focus-flash-duration-label">
+							<label for="focus-flash-duration">Display duration</label>
+							<output id="focus-flash-duration-value" for="focus-flash-duration">0.5 seconds</output>
+						</div>
+						<input
+							id="focus-flash-duration"
+							name="focusFlashDurationSeconds"
+							type="range"
+							min="0"
+							max="1"
+							step="0.1"
+							value="0.5"
+							aria-describedby="focus-flash-duration-help"
+						>
+						<!-- <p id="focus-flash-duration-help">Zero disables the temporary tab.</p> -->
+						<p id="focus-flash-disabled" class="focus-flash-disabled" hidden>
+							Off — no temporary tab will open.
+						</p>
+					</div>
+				</fieldset>
 			</section>
 
 			<section aria-labelledby="commands-heading">
@@ -42,6 +77,7 @@
 				<ul id="commands" class="commands"></ul>
 
 			</section>
+			<p id="settings-status" role="status" aria-live="polite"></p>
 
 		</main>
 		<script type="module" src="settings.js"></script>

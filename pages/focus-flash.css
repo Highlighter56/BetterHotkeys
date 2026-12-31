@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(
+    circle at 100% 100%,
+    #03050b 0%,
+    #0b1c43 40%,
+    #ffffff 100%
+  );
+  background: radial-gradient(
+    circle at 100% 100% in oklab,
+    #03050b 0%,
+    #0b1c43 40%,
+    #ffffff 100%
+  );
+  color: #fff;
+}
+
+.focus-flash-message {
+  width: min(100%, 70rem);
+  padding: clamp(24px, 6vw, 72px);
+  border: 1px solid rgb(255 255 255 / 28%);
+  border-radius: 20px;
+  background: rgb(3 7 18 / 78%);
+  text-align: center;
+  box-shadow: 0 24px 80px rgb(3 7 18 / 28%);
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2.5rem, 9vw, 7rem);
+  font-weight: 750;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+}
+
+p {
+  margin: 18px 0 0;
+  color: #dbeafe;
+  font-size: clamp(1.25rem, 3.5vw, 2rem);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+@media (forced-colors: active) {
+  body {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .focus-flash-message {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  p {
+    color: CanvasText;
+  }
+}

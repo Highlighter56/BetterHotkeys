@@ -109,8 +109,34 @@ if (configureButton) {
 const settingControls = new Map([
   ["showGroupCustomization", document.querySelector("#show-group-customization")],
   ["confirmUngroup", document.querySelector("#confirm-ungroup")],
-  ["displayRecommendedCommands", document.querySelector("#display-recommended-commands")]
+  ["displayRecommendedCommands", document.querySelector("#display-recommended-commands")],
+  ["focusFlashEnabled", document.querySelector("#focus-flash-enabled")]
 ]);
+
+const focusFlashDurationControl = document.querySelector("#focus-flash-duration");
+const focusFlashDurationOutput = document.querySelector("#focus-flash-duration-value");
+const focusFlashDurationContainer = document.querySelector(
+  "#focus-flash-duration-control"
+);
+const focusFlashDisabledNotice = document.querySelector("#focus-flash-disabled");
+let savedFocusFlashDuration = 0.5;
+
+function updateFocusFlashDurationDisplay(value) {
+  const duration = Number(value);
+  const formattedDuration = duration.toFixed(1);
+  const unit = duration === 1 ? "second" : "seconds";
+  focusFlashDurationOutput.textContent = `${formattedDuration} ${unit}`;
+  focusFlashDurationControl.setAttribute(
+    "aria-valuetext",
+    `${formattedDuration} ${unit}`
+  );
+}
+
+function updateFocusFlashControlState(isEnabled) {
+  focusFlashDurationControl.disabled = !isEnabled;
+  focusFlashDurationContainer.classList.toggle("is-disabled", !isEnabled);
+  focusFlashDisabledNotice.hidden = isEnabled;
+}
 
 async function renderRecommendedShortcuts() {
   const { os } = await chrome.runtime.getPlatformInfo();
@@ -139,6 +165,10 @@ async function loadSettings() {
       control.checked = settings[name];
     }
   }
+  savedFocusFlashDuration = settings.focusFlashDurationSeconds;
+  focusFlashDurationControl.value = String(savedFocusFlashDuration);
+  updateFocusFlashDurationDisplay(savedFocusFlashDuration);
+  updateFocusFlashControlState(settings.focusFlashEnabled);
   updateRecommendedCommandsVisibility(settings.displayRecommendedCommands);
 }
 
@@ -154,10 +184,15 @@ for (const [name, control] of settingControls) {
       await updateSetting(name, control.checked);
       if (name === "displayRecommendedCommands") {
         updateRecommendedCommandsVisibility(control.checked);
+      } else if (name === "focusFlashEnabled") {
+        updateFocusFlashControlState(control.checked);
       }
       settingsStatus.textContent = "Settings saved.";
     } catch (error) {
       control.checked = !control.checked;
+      if (name === "focusFlashEnabled") {
+        updateFocusFlashControlState(control.checked);
+      }
       settingsStatus.textContent = `Unable to save settings: ${error.message}`;
       console.error("Unable to save Better Hotkeys settings.", error);
     } finally {
@@ -165,6 +200,34 @@ for (const [name, control] of settingControls) {
     }
   });
 }
+
+focusFlashDurationControl.addEventListener("input", () => {
+  updateFocusFlashDurationDisplay(focusFlashDurationControl.value);
+});
+
+focusFlashDurationControl.addEventListener("change", async () => {
+  if (focusFlashDurationControl.disabled) {
+    return;
+  }
+
+  const duration = Number(focusFlashDurationControl.value);
+  focusFlashDurationControl.disabled = true;
+  settingsStatus.textContent = "";
+  try {
+    await updateSetting("focusFlashDurationSeconds", duration);
+    savedFocusFlashDuration = duration;
+    settingsStatus.textContent = "Settings saved.";
+  } catch (error) {
+    focusFlashDurationControl.value = String(savedFocusFlashDuration);
+    updateFocusFlashDurationDisplay(savedFocusFlashDuration);
+    settingsStatus.textContent = `Unable to save settings: ${error.message}`;
+    console.error("Unable to save the focus flash duration.", error);
+  } finally {
+    updateFocusFlashControlState(
+      document.querySelector("#focus-flash-enabled").checked
+    );
+  }
+});
 
 loadSettings().catch((error) => {
   settingsStatus.textContent = `Unable to load settings: ${error.message}`;
