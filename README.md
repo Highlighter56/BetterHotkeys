@@ -4,14 +4,14 @@ A free Chrome Manifest V3 extension that adds keyboard shortcuts for common tab 
 
 ## Install locally or download the code
 
-Becuase this is still in development, you cannot download from the Chrome Extention Store yet. For now, either go to the [Better Hotkeys Repository](https://github.com/Highlighter56/BetterHotkeys), then **Code → Download ZIP** (make sure to unzip once downloaded), or you can clone it:
+Because this is still in development, you cannot download from the Chrome Extention Store yet. For now, either go to the [Better Hotkeys Repository](https://github.com/Highlighter56/BetterHotkeys), then **Code → Download ZIP** (make sure to unzip once downloaded), or you can clone it:
 
 ```sh
 git clone https://github.com/Highlighter56/BetterHotkeys.git
 ```
 Next:
 
-1. Open `chrome://extensions`.b
+1. Open `chrome://extensions`.
 2. Enable **Developer mode** (Top Right).
 3. Select **Load unpacked** (Top Left).
 4. Choose this repository folder.
@@ -39,13 +39,13 @@ To see my recommended keybinds, open **Display Popup**, then enable **Display Re
 | --- | --- |
 | Display Popup | Displays a pop up menu in chrome that shows the currently set commands, links to `chrome://extentions/shortcuts`, and displays some minor settings |
 | Focus Chrome | Make sure to **Set Scope to Global**, otherwise this command will not work as intended<br> If chrome is opened, will bring it into focus. If multiple chrome tabs are open, it will cycle through. If you enable show temporary tab, then a temporary tab will flash on the newly focused window |
-| Duplicate | Duplicates the activate tab(s) |
-| Move Tab(s) to New Window | Moves the activate tab(s) to a new chrome window |
+| Duplicate | Duplicates the active tab(s) |
+| Move Tab(s) to New Window | Moves the active tab(s) to a new chrome window |
 | Pin/Unpin | Toggles whether a tab is Pinned or Unpinned |
 | Toggle Split View | Toggles Split View for the active tab and a compatible neighbor, or pairs exactly two highlighted tabs. If the active tab is already in Split View, it unsplits it. More than two highlighted tabs do nothing <br> Requires Chrome 155+ and does nothing on unsupported versions. |
-| Group/Ungroup Tabs | If called on a group of tabs that are not currenlty gruoped, will group them. <br> If called while the active tab is already part of a group, will ungroup them |
+| Group/Ungroup Tabs | If called on a group of tabs that are not currently grouped, will group them. <br> If called while the active tab is already part of a group, will ungroup them |
 | Expand/Collapse Group | If called while the active tab is inside a group, will toggle whether a group is Collapsed or Expanded <br> If called outside a group, nothing will happen |
-| Activate Right/Left | Activates the tab to right/left of the currenlty active tab |
+| Activate Right/Left | Activates the tab to right/left of the currently active tab |
 | Highlight Right/Left | Highlights the currnet tab, and the tab to the Right/Left. <br> Can be called multipel times to highlight many tabs |
 | Move Tab(s) Right/Left | Moves the active tab(s) to the Right/Left |
 | Move Tab(s) to Next/Previous Window | Moves the active tab(s) between existing chrome windows |
